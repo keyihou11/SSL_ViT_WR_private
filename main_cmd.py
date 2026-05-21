@@ -32,15 +32,18 @@ def get_args_parser():
     parser.add_argument('--aggregate_vlad', type=bool_flag, default=True, help="what to aggregate?")
     parser.add_argument('--aggregate_bvlad', type=bool_flag, default=False, help="what to aggregate?")
     parser.add_argument('--aggregate_sum', type=bool_flag, default=True, help="what to aggregate?")
+    parser.add_argument('--aggregate_all', type=bool_flag, default=False, help="Aggregate all features?")
 
     parser.add_argument('--aggregate_vlad_centroids', default=100, type=int, help="How many centroids to use for VLAD?")
     parser.add_argument('--extract_threshold_foreground', default=1, type=int, help="How many foreground pixels to consider a patch as FG patch?")
     parser.add_argument('--extract_train', type=bool_flag, default=True, help="what to extract?")
     parser.add_argument('--extract_test', type=bool_flag, default=True, help="what to extract?")
+    parser.add_argument('--extract_all', type=bool_flag, default=False, help="Extract all features?")
     
     # params for window extraction
     parser.add_argument('--dataset_window_size', default=256, type=int, help="Window size for dataset patches.")
     parser.add_argument('--model_image_size', default=224, type=int, help="Image size for the model.")
+    parser.add_argument('--dataset_stride', default=224, type=int, help="Stride for dataset patches.")
     
     # what folder structure
     parser.add_argument('--train_images', type=str, default="/data/traven/iam/binary", help="Path to training images.")

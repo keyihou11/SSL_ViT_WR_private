@@ -144,6 +144,8 @@ class DC_Pipeline(Pipeline):
             None
         """
         print("Aggregating", savename)
+        train_docset = EncToNone()(train_docset)
+        test_docset = EncToNone()(test_docset)
         if isinstance(encoding, TrainingModule):
             # We load a subset of the descriptors of each training document. In the end, we remove them again
             # to keep file size small
@@ -173,7 +175,7 @@ class DC_Pipeline(Pipeline):
         
         # Load model
         checkpoint = self.model_args.checkpoint
-        checkpoint = torch.load(checkpoint, map_location='cpu')
+        checkpoint = torch.load(checkpoint, map_location='cpu', weights_only=False)
         if self.model_args.model_checkpoint_loadmode in ["dino", "swinv2"]:
         
             checkpoint_model = checkpoint["student"]

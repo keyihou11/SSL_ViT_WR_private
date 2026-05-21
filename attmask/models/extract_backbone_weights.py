@@ -29,7 +29,7 @@ def parse_args():
 def main():
     args = parse_args()
     assert args.output.endswith(".pth")
-    ck = torch.load(args.checkpoint, map_location=torch.device('cpu'))
+    ck = torch.load(args.checkpoint, map_location=torch.device('cpu'), weights_only=False)
     output_dict = dict(state_dict=dict())
     has_backbone = False
     for key, value in ck[args.checkpoint_key].items():
