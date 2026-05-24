@@ -44,8 +44,8 @@ from kornia import morphology as morph
 from torch.utils.tensorboard import SummaryWriter
 from models.head import iBOTHead
 from loader import ImageFolderMask, ImageFolderInstance
-from evaluation.unsupervised.unsup_cls import eval_pred
-from evaluation.eval_knn import extract_features, knn_classifier
+# from evaluation.unsupervised.unsup_cls import eval_pred
+# from evaluation.eval_knn import extract_features, knn_classifier
 
 def get_args_parser():
     parser = argparse.ArgumentParser('AttMask', add_help=False)
