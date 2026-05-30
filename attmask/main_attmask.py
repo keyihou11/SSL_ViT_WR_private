@@ -15,6 +15,8 @@ import datetime
 import time
 import math
 import json
+from lejepa.univariate import EppsPulley
+from lejepa.multivariate import SlicingUnivariateTest
 
 import petname
 
@@ -99,6 +101,14 @@ def get_args_parser():
         loss over [CLS] tokens (Default: 1.0)""")
     parser.add_argument('--lambda2', default=1.0, type=float, help="""loss weight for beit 
         loss over masked patch tokens (Default: 1.0)""")
+    parser.add_argument('--use_sigreg', default=False, type=utils.bool_flag,
+        help='Whether to add LeJEPA/SIGReg regularization to AttMask training.')
+    parser.add_argument('--sigreg_lambda', default=0.01, type=float,
+        help='Weight for SIGReg loss.')
+    parser.add_argument('--sigreg_num_slices', default=256, type=int,
+        help='Number of random projections/slices for SIGReg.')
+    parser.add_argument('--sigreg_num_points', default=17, type=int,
+        help='Number of Epps-Pulley test points for SIGReg.')
         
     # Temperature teacher parameters
     parser.add_argument('--warmup_teacher_temp', default=0.04, type=float,
@@ -590,6 +600,13 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loade
     metric_logger = utils.MetricLogger(delimiter="  ")
     header = 'Epoch: [{}/{}]'.format(epoch, args.epochs)
     real_labels, pred_labels = [], []
+    sigreg_loss_fn = None
+    if args.use_sigreg:
+        sigreg_loss_fn = SlicingUnivariateTest(
+            univariate_test=EppsPulley(n_points=args.sigreg_num_points),
+            num_slices=args.sigreg_num_slices,
+            reduction="mean",
+        ).cuda()
     
     
     
@@ -650,6 +667,7 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loade
 
             student_output = student(images[:args.global_crops_number], mask=masks)#, keep_ids=ids)
             
+            
             # get local views
             student.module.backbone.masked_im_modeling = False
             student_local_cls = student(images[args.global_crops_number:])[0] if len(images) > args.global_crops_number else None #keep_ids=ids[args.global_crops_number]: <- inside the forward
@@ -657,6 +675,14 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loade
 
             all_loss = ibot_loss(student_output, teacher_output, student_local_cls, masks, epoch)
             loss = all_loss.pop('loss')
+            if args.use_sigreg:
+                # student_output[0] is student_cls: [B * global_views, 1, 256]
+                z = student_output[0].reshape(-1, student_output[0].shape[-1])
+                z = F.layer_norm(z, (z.shape[-1],))
+
+                loss_sigreg = sigreg_loss_fn(z)
+                loss = loss + args.sigreg_lambda * loss_sigreg
+                all_loss["sigreg"] = loss_sigreg.detach()
 
         if not math.isfinite(loss.item()):
             print("Loss is {}, stopping training".format(loss.item()), force=True)
