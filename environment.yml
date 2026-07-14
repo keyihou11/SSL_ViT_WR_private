@@ -1,0 +1,30 @@
+name: ssl-vit-wr
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - pytorch>=2.4
+  - torchvision
+  - pytorch-cuda=12.1
+  - numpy
+  - scipy
+  - scikit-learn
+  - scikit-image
+  - pillow
+  - matplotlib
+  - pandas
+  - tqdm
+  - joblib
+  - tensorboard
+  - opencv
+  - timm
+  - kornia
+  - umap-learn
+  - pip:
+      - petname
+      - parmap
+      - ipykernel
