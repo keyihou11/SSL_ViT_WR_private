@@ -10,11 +10,20 @@ from pathlib import Path
 variable = 51
 
 class icdar2017patcher(Dataset):
-    def __init__(self, data_path, window_size=256, overlap=0.5, at_least_white=0.0, multiprocessing=True, transform=None, target_transform=None):
+    def __init__(self, data_path, window_size=256, overlap=0.5, at_least_white=0.0, multiprocessing=True, transform=None, target_transform=None, writer_id_sep="-"):
         print('Using ICDAR2017 Patcher')
         self.data_path = data_path
+        self.writer_id_sep = writer_id_sep
         self.files = Path(self.data_path).glob('*')
-        self.docs = { file.name: {'img': Image.open(str(file)).convert('L'), 'writer_id': int(str(file.name).split('-')[0]), 'page_id': i} for i, file in enumerate(self.files)}
+        # NOTE: store the file path, not a decoded image. The original version eagerly
+        # opened+decoded every page into memory here and kept it cached in self.docs for
+        # the object's whole lifetime -- fine for ICDAR17's 1182 small pages, but for a
+        # larger dataset (e.g. BullingerDB: ~4-16k pages, much higher resolution) this
+        # blows up host RAM (observed: a 2-GPU DDP run alone -- 2 processes, each building
+        # both a train and an eval icdar2017patcher instance -- hit 215GB RSS and got
+        # OOM-killed before training even started). __getitem__ now opens+decodes each
+        # image fresh per access instead of caching it.
+        self.docs = { file.name: {'path': str(file), 'writer_id': int(str(file.name).split(self.writer_id_sep)[0]), 'page_id': i} for i, file in enumerate(self.files)}
         self.window_size = window_size
         self.overlap = overlap
         self.at_least_white = at_least_white
@@ -43,7 +52,7 @@ class icdar2017patcher(Dataset):
     def __getitem__(self, index) -> Any:
         fname, (y_coord, x_coord) = self.patch_coords[index]
         doc = self.docs[fname]
-        img = doc['img'].convert('RGB')
+        img = Image.open(doc['path']).convert('RGB')
         writer = doc['writer_id']
         page = doc['page_id']
 
@@ -59,7 +68,7 @@ class icdar2017patcher(Dataset):
     
 def __extract_patches__(fname, fdict, window_size, overlap, at_least_white):
     valid_coords = []
-    img = fdict['img'] #.convert('RGB')
+    img = Image.open(fdict['path'])  # PIL lazily reads only the header for .size below; no full decode yet
     width, height = img.size
     stride = int(window_size - window_size * overlap) # overlap in ratio <0
 

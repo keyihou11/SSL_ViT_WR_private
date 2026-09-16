@@ -15,7 +15,6 @@ import datetime
 import time
 import math
 import json
-
 import petname
 
 import numpy as np
@@ -44,8 +43,8 @@ from kornia import morphology as morph
 from torch.utils.tensorboard import SummaryWriter
 from models.head import iBOTHead
 from loader import ImageFolderMask, ImageFolderInstance
-from evaluation.unsupervised.unsup_cls import eval_pred
-from evaluation.eval_knn import extract_features, knn_classifier
+# from evaluation.unsupervised.unsup_cls import eval_pred
+# from evaluation.eval_knn import extract_features, knn_classifier
 
 def get_args_parser():
     parser = argparse.ArgumentParser('AttMask', add_help=False)
@@ -185,6 +184,9 @@ def get_args_parser():
     parser.add_argument('--overlap', default=0.5, type=float, help='Percent of overlap.')
     parser.add_argument('--at_least_white', default=0.00, type=float, help='Minimum amount of white pixels.')
     parser.add_argument('--window_size', default=256, type=int, help='Size of windows that are extracted from document images')
+    parser.add_argument('--label_authorid_stopchar', type=str, default="-",
+        help="Separator character in image filenames before which everything is the writer "
+             "ID (e.g. '-' for ICDAR17, '_' for BullingerDB).")
     parser.add_argument('--output_dir', default=".", type=str, help='Path to save logs and checkpoints into generated subdiretory. See --folder_name')
     parser.add_argument('--folder_name', default=None, type=str, help='Subdirectory to save checkpoints and logs. If None, defaults so <timestap>-<rnd_adjective>-<rnd_petname>')
     parser.add_argument('--saveckp_freq', default=3, type=int, help='Save checkpoint every x epochs.')
@@ -232,7 +234,7 @@ def eval_writerretrieval(model, dataloader, log_as=""):
     model.eval()
     features_per_page = defaultdict(list)
     writer_of_page = {}
-    page_descriptors = torch.zeros((1182, 384)).cuda()
+    page_descriptors = torch.zeros((len(dataloader.dataset.docs), 384)).cuda()
     for batch in tqdm(dataloader, total=len(dataloader), desc="Validation"):
         
         images, writers, pages = batch
@@ -305,12 +307,14 @@ def train_attmask(args):
         pred_shape=args.pred_shape,
         pred_start_epoch=args.pred_start_epoch,
         at_least_white=args.at_least_white,
-        overlap=args.overlap
+        overlap=args.overlap,
+        writer_id_sep=args.label_authorid_stopchar
     )
     dataset_val = icdar2017patcher(
         os.path.join(args.data_path), # here we use the path of the train split of imagenet
         window_size=224,
         transform=transforms.ToTensor(),
+        writer_id_sep=args.label_authorid_stopchar,
         at_least_white=0,
         overlap=0,
     )
@@ -584,6 +588,8 @@ def train_attmask(args):
     print('Training time {}'.format(total_time_str))
 
 
+
+
 def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loader,
                     optimizer, lr_schedule, wd_schedule, momentum_schedule,epoch,
                     fp16_scaler, args):
@@ -650,6 +656,7 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loade
 
             student_output = student(images[:args.global_crops_number], mask=masks)#, keep_ids=ids)
             
+            
             # get local views
             student.module.backbone.masked_im_modeling = False
             student_local_cls = student(images[args.global_crops_number:])[0] if len(images) > args.global_crops_number else None #keep_ids=ids[args.global_crops_number]: <- inside the forward
@@ -657,6 +664,7 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loade
 
             all_loss = ibot_loss(student_output, teacher_output, student_local_cls, masks, epoch)
             loss = all_loss.pop('loss')
+
 
         if not math.isfinite(loss.item()):
             print("Loss is {}, stopping training".format(loss.item()), force=True)

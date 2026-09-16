@@ -13,6 +13,7 @@ from functools import partial
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 import torch.nn.functional as F
 import timm.models.vision_transformer
@@ -135,12 +136,12 @@ class VisionTransformer(timm.models.vision_transformer.VisionTransformer):
 
             #del self.norm  # remove the original norm
     
-    def forward_features_all(self, x, return_foreground=False):
-        
+    def forward_features_all(self, x, return_foreground=False, use_checkpoint=False):
+
         #f = self.max2d(x).mean(dim=1) == 1
         f = self.avg2d(x).mean(dim=1) >= self.n_fg
         f = f.flatten(1)
-        
+
         B = x.shape[0]
         x = self.patch_embed(x)
 
@@ -150,13 +151,16 @@ class VisionTransformer(timm.models.vision_transformer.VisionTransformer):
         x = self.pos_drop(x)
 
         for blk in self.blocks:
-            x = blk(x)
-        
+            if use_checkpoint and self.training and x.requires_grad:
+                x = torch.utils.checkpoint.checkpoint(blk, x, use_reentrant=False)
+            else:
+                x = blk(x)
+
         x = self.norm(x)
-        
+
         if return_foreground:
             return x, f
-        
+
         return x
     
     def forward_global_pool_and_cls(self, x):

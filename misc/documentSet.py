@@ -159,8 +159,9 @@ class Document(Dataset):
     
 
 class DocumentSet():
-    def __init__(self, directory, transforms=None, d_patches=224):
+    def __init__(self, directory, transforms=None, d_patches=224, writer_id_sep="-"):
         self.directory = directory
+        self.writer_id_sep = writer_id_sep
         self.documents = {}
         # create a document instance for every document
         # for i, f in enumerate(os.listdir(directory)):
@@ -179,10 +180,10 @@ class DocumentSet():
                     self.documents[doc_name].transforms = transforms
                     pbar.update(1)
         
-        writer_ids = set([ d.filename.split("-")[0] for d in self.documents.values()])
+        writer_ids = sorted(set([ d.filename.split(self.writer_id_sep)[0] for d in self.documents.values()]))
         writer_ids = {k:i for i,k in enumerate(writer_ids)}
         for d in self.documents.values():
-            d.writer_id = writer_ids[d.filename.split("-")[0]]
+            d.writer_id = writer_ids[d.filename.split(self.writer_id_sep)[0]]
             
         self.docs = list(self.documents.values())
 
@@ -223,10 +224,10 @@ class DocumentSet():
         if size>=1:
             return self.get_descriptors()
         
-        writers = [fname.split("-")[0] for fname, doc in self]
+        writers = [fname.split(self.writer_id_sep)[0] for fname, doc in self]
         idx = np.random.choice(np.arange(len(writers)), size=int(len(writers)*size), replace=False)
         sampled_writers = {writers[i] for i in idx}
-        sampled_document_descriptors = [doc.descriptors for fname, doc in self if fname.split("-")[0] in sampled_writers]
+        sampled_document_descriptors = [doc.descriptors for fname, doc in self if fname.split(self.writer_id_sep)[0] in sampled_writers]
         return np.concatenate(sampled_document_descriptors, axis=0)
     
     def values(self):
@@ -245,13 +246,13 @@ class DocumentSet():
         
 
 class StyleSampleDataset(Dataset):
-    def __init__(self, dir_documents, keypoint_filters, num_samples, transforms):
-        self.document_set = DocumentSet(dir_documents, ToTensor())
+    def __init__(self, dir_documents, keypoint_filters, num_samples, transforms, writer_id_sep="-"):
+        self.document_set = DocumentSet(dir_documents, ToTensor(), writer_id_sep=writer_id_sep)
         for op in keypoint_filters:
             op(self.document_set)
         self.writer_docs = {}
         for fname, doc in self.document_set:
-            writer = fname.split("-")[0]
+            writer = fname.split(writer_id_sep)[0]
             if writer in self.writer_docs:
                 self.writer_docs[writer].append(doc)
             else:

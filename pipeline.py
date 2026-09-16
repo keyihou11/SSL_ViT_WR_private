@@ -14,6 +14,7 @@ import torch
 from torchvision import transforms
 from components import *; from keypoints import *; from aggregators import *
 from features import *; from retrieval import *; from helpers import *
+from gated_vlad import *
 from constants import *
 
 from misc.documentSet import DocumentSet
@@ -178,7 +179,7 @@ class DC_Pipeline(Pipeline):
         checkpoint = torch.load(checkpoint, map_location='cpu', weights_only=False)
         if self.model_args.model_checkpoint_loadmode in ["dino", "swinv2"]:
         
-            checkpoint_model = checkpoint["student"]
+            checkpoint_model = checkpoint["teacher"]
             # remove `module.` prefix
             checkpoint_model = {k.replace("module.", ""): v for k, v in checkpoint_model.items()}
             # remove `backbone.` prefix induced by multicrop wrapper
@@ -195,7 +196,7 @@ class DC_Pipeline(Pipeline):
     
     
     def run_pipeline(self):
-        docsets = self.build_docsets()
+        docsets = self.build_docsets(writer_id_sep=self.model_args.label_authorid_stopchar)
         train_docset = docsets[0]
         test_docset = docsets[1]
         
@@ -240,6 +241,11 @@ class DC_Pipeline(Pipeline):
                                 (SuperVLAD(n_clusters=self.model_args.aggregate_vlad_centroids,
                                            top_k=self.model_args.aggregate_supervlad_topk,
                                            alpha=self.model_args.aggregate_supervlad_alpha), self.model_args.aggregate_supervlad),
+                                # Conditional construction (not eager like the others above): loads a
+                                # checkpoint + builds a GPU module in __init__, which would crash on any
+                                # ordinary (non-supervised) --checkpoint if constructed unconditionally.
+                                (SupervisedGatedVLAD(self.model_args.checkpoint) if self.model_args.aggregate_supervised else None,
+                                 self.model_args.aggregate_supervised),
                                 (bVLAD(5, 0.4, 250), self.model_args.aggregate_bvlad)] # FIXME: hardcoded
                             if cond]:
                 

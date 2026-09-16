@@ -32,6 +32,7 @@ def get_args_parser():
     parser.add_argument('--aggregate_vlad', type=bool_flag, default=True, help="what to aggregate?")
     parser.add_argument('--aggregate_bvlad', type=bool_flag, default=False, help="what to aggregate?")
     parser.add_argument('--aggregate_supervlad', type=bool_flag, default=False, help="Aggregate with soft top-k SuperVLAD-style encoding?")
+    parser.add_argument('--aggregate_supervised', type=bool_flag, default=False, help="Aggregate with an already-trained GatedVLADAggregator (see train_supervised_aggregator.py). Loads both the aggregator and its architecture hyperparameters from --checkpoint; only meaningful with --aggregate_fg true (the aggregator was trained on foreground patch tokens).")
     parser.add_argument('--aggregate_sum', type=bool_flag, default=True, help="what to aggregate?")
     parser.add_argument('--aggregate_all', type=bool_flag, default=False, help="Aggregate all features?")
 
@@ -56,7 +57,7 @@ def get_args_parser():
 
     # eval params
     parser.add_argument('--eval_pca_dims', nargs='+', type=int, default=[128, 256, 384, 512, 786, 1024], help="List of dimensionalities")
-    parser.add_argument('--label_authorid_stopchar', type=str, default="-", help="checkpoint to use for eval")
+    parser.add_argument('--label_authorid_stopchar', type=str, default="-", help="Separator character in image filenames before which everything is the writer ID (e.g. '-' for ICDAR17's '1000-IMG_MAX_....png', '_' for BullingerDB's '8055_3521_0002.png').")
     parser.add_argument('--model_checkpoint_loadmode', type=str, default="dinov2", help="Path to training images.")
     parser.add_argument('--force_single_shot', type=bool_flag, default=False, help="only use 1 patch per document?")
 

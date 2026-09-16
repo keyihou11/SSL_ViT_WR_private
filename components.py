@@ -77,12 +77,12 @@ class Pipeline():
     def __init__(self, pipeline_args):
         self.pargs = pipeline_args
 
-    def build_docsets(self, distinct=True):
-        train_docset = DocumentSet(self.pargs.dir_train_imgs)
+    def build_docsets(self, distinct=True, writer_id_sep="-"):
+        train_docset = DocumentSet(self.pargs.dir_train_imgs, writer_id_sep=writer_id_sep)
         if distinct:
-            test_docset = DocumentSet(self.pargs.dir_test_imgs)
+            test_docset = DocumentSet(self.pargs.dir_test_imgs, writer_id_sep=writer_id_sep)
         else:
-            test_docset = train_docset    
+            test_docset = train_docset
             
         print(len(train_docset), len(test_docset))
         return train_docset, test_docset
