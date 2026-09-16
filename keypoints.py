@@ -88,14 +88,31 @@ class WhitenessFilter(MappingModule):
         #print(self.n_white)
         
     def process(self, document):
+        # The original did `sum(document._patch(kp).getdata())`, i.e. a pure-Python sum
+        # over the 224*224 = 50176 pixels of every keypoint's crop. On ICDAR17's 1182
+        # small pages that is tolerable; on BullingerDB a 4106x2883 page carries ~750
+        # keypoints at stride 112, so one page cost ~0.74 s and the four passes the
+        # supervised aggregator script makes (train stage1 + stage2 + eval, val eval)
+        # came to ~8 h of preprocessing before training could start.
+        #
+        # Slice the page as an array instead. Two details matter:
+        #   - Read it as the BOOLEAN array PIL gives for mode "1". Asking for
+        #     dtype=uint8 instead forces PIL down a per-bit unpacking path that costs
+        #     2.3 s per page, which is far worse than the loop being replaced.
+        #   - .getdata() yields 0/255, so the original sum is 255 * (white pixel count).
+        #     Comparing the boolean count against n_white/255 is the same test.
+        # GridKeypoints only emits centres in [d/2, size-d/2), so every crop is in
+        # bounds and no clamping is needed.
         document.load_img_pil()
-        new_kps = []
-        for kp in document.keypoints:
-            if sum(document._patch(kp).getdata()) > self.n_white:
-                new_kps.append(kp)
-                
+        white = np.asarray(document.img)
+        h = self.d_patches // 2
+        threshold = self.n_white / 255.0
+        new_kps = [kp for kp in document.keypoints
+                   if white[kp[0] - h:kp[0] + h, kp[1] - h:kp[1] + h].sum() > threshold]
+
         document.keypoints = new_kps
         document.img = None
+
 
 class KeypointFilter(MappingModule):
     def __init__(self, d_patches = 32, n_min_distance = 0, b_foreground = False, mode="cv2"):
