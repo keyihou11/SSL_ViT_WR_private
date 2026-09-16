@@ -1,0 +1,72 @@
+#!/bin/bash -l
+#SBATCH --job-name=infer_clusterinv
+#SBATCH --gres=gpu:a100:1
+#SBATCH --partition=a100
+#SBATCH --time=3:00:00
+#SBATCH --output=/home/atuin/b292dc/b292dc24/logs/infer3_clusterinv2_%j.out
+#SBATCH --error=/home/atuin/b292dc/b292dc24/logs/infer3_clusterinv2_%j.err
+#SBATCH --export=NONE
+
+set -euo pipefail
+unset SLURM_EXPORT_ENV
+
+cd ~/SSL_ViT_WR
+mkdir -p /home/atuin/b292dc/b292dc24/logs
+mkdir -p /home/atuin/b292dc/b292dc24/SSL_ViT_WR_runs/icdar17
+
+export MKL_INTERFACE_LAYER="${MKL_INTERFACE_LAYER:-GNU}"
+source ~/miniforge3/etc/profile.d/conda.sh
+conda activate ssl-vit-wr
+
+CHECKPOINT=/home/atuin/b292dc/b292dc24/SSL_ViT_WR_outputs/attmask_clusterinv_learnable_globalstat_vicreg_vitsmall_e100_bs128_lam001_k100_top5/checkpoint0090.pth
+DUMP_RUN=/home/atuin/b292dc/b292dc24/SSL_ViT_WR_runs/icdar17/attmask_learnable_teacher_e80
+
+echo "=========================================="
+echo "Running ViT-Small inference"
+echo "Job ID: $SLURM_JOB_ID"
+echo "Node: $SLURMD_NODENAME"
+echo "Start time: $(date)"
+echo "Checkpoint: $CHECKPOINT"
+echo "Output: $DUMP_RUN"
+echo "=========================================="
+
+python3 -u main_cmd.py \
+    --train=false \
+    --force_keypoints=false \
+    --extract=true \
+    --arch=vit_small \
+    --patch_size=16 \
+    --extract_train=false \
+    --extract_test=false \
+    --extract_all=false \
+    --extract_threshold_foreground=10 \
+    --aggregate=false \
+    --aggregate_all=false \
+    --aggregate_bvlad=false \
+    --aggregate_supervlad=false \
+    --aggregate_supervlad_topk=5 \
+    --aggregate_supervlad_alpha=10.0 \
+    --aggregate_cls=false \
+    --aggregate_fg=false \
+    --aggregate_vlad=false \
+    --aggregate_sum=false \
+    --aggregate_vlad_centroids=100 \
+    --retrieval=true \
+    --stride_factor_eval=0.25 \
+    --dataset_window_size=224 \
+    --model_image_size=224 \
+    --dataset_stride=56 \
+    --checkpoint="$CHECKPOINT" \
+    --train_images=/home/woody/iwi5/iwi5390h/SSL_ViT_WR_data/datasets/icdar17/train_binary/icdar2017-training-binary \
+    --test_images=/home/woody/iwi5/iwi5390h/SSL_ViT_WR_data/datasets/icdar17/test_binary/ScriptNet-HistoricalWI-2017-binarized \
+    --dump_run="$DUMP_RUN" \
+    --incremental_pca_batchsize=0 \
+    --eval_pca_dims=384 \
+    --model_checkpoint_loadmode=dino \
+    --force_single_shot=false \
+    --label_authorid_stopchar=-
+
+echo "=========================================="
+echo "Inference finished: $(date)"
+echo "Results: $DUMP_RUN/results.log"
+echo "=========================================="
