@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+logs/
+outputs/
+cluster_centers.pkl
+*.out
+*.err
