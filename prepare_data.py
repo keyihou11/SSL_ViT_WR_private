@@ -69,13 +69,19 @@ def hisir19(csv_path, in_dir, out_dir):
             pass
 
 
-def process_image_(in_dir, out_dir, filename, thresh="sauvola"):
+def process_image_(in_dir, out_dir, filename, thresh="sauvola", window_size=51, skip_existing=True):
     # Extract filename, writer_id
-    
 
     # Construct the path for input image and output image
     input_path = os.path.join(in_dir, filename)
     output_path = os.path.join(out_dir, filename)
+
+    # NOTE: existence alone is not enough. A job killed mid-write (e.g. SLURM cancel)
+    # leaves a 0-byte file behind; skipping it silently propagates a file that
+    # cv2.imread() later returns None for, crashing keypoints.py:61 with an opaque
+    # "'NoneType' object has no attribute 'shape'". Require a non-empty file.
+    if skip_existing and os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+        return
 
     try:
         # Load image
@@ -88,18 +94,17 @@ def process_image_(in_dir, out_dir, filename, thresh="sauvola"):
 
         if thresh=="sauvola":
             # Apply Sauvola Thresholding
-            window_size = 51
             #print("Hi")
             thresh_sauvola = threshold_sauvola(image, window_size=window_size)
             #print("Bye")
-            binary_image = image < (thresh_sauvola) 
+            binary_image = image < (thresh_sauvola)
         else:
             thresh_otsu = threshold_otsu(image)
             binary_image = image < thresh_otsu
-            
+
 
         # Save the binarized image
-    
+
         io.imsave(output_path, (binary_image * 255).astype(np.uint8))
     except Exception as e:
         print(f"Error processing image {filename}: {e}")
@@ -136,16 +141,34 @@ def cvl(in_dir, train_out_dir, test_out_dir):
         
     
     
-def binarize_folder(in_dir, out_dir):
+def binarize_folder(in_dir, out_dir, window_size=51, max_workers=None):
+    # Sauvola thresholding is numpy/scipy-bound (releases the GIL during the heavy
+    # convolution work), but for large scans a ProcessPoolExecutor still parallelizes
+    # much better across many cores than threads do.
     os.makedirs(out_dir, exist_ok=True)
-    
-    with concurrent.futures.ThreadPoolExecutor() as executor:
-        # Creating a list of tasks for each row in the DataFrame
-        tasks = [executor.submit(process_image_, in_dir, out_dir, filename) for filename in os.listdir(in_dir)]
-        
+    filenames = os.listdir(in_dir)
+
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
+        tasks = [executor.submit(process_image_, in_dir, out_dir, filename, "sauvola", window_size)
+                 for filename in filenames]
+
         # Progress bar for tasks
         for _ in tqdm(concurrent.futures.as_completed(tasks), total=len(tasks)):
             pass
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Sauvola-binarize a folder of page images '
+        '(ink < local threshold -> 255/white, background -> 0/black), matching the '
+        'convention used for icdar2017-training-binary.')
+    parser.add_argument('in_dir', type=str)
+    parser.add_argument('out_dir', type=str)
+    parser.add_argument('--window_size', type=int, default=25,
+        help='Sauvola local window size in pixels (25 was used for icdar2017-training-binary).')
+    parser.add_argument('--max_workers', type=int, default=None)
+    args = parser.parse_args()
+    binarize_folder(args.in_dir, args.out_dir, window_size=args.window_size, max_workers=args.max_workers)
 
 def process_invert_image(file_path, out_dir):
     try:
