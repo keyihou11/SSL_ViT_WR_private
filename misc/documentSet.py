@@ -300,9 +300,32 @@ class ConcatDocumentDataset(ConcatDataset):
                 doc.pseudo_target = doc.writer_id
         self.documentset = document_set
         self.transforms = transforms
+        self._last_dataset_idx = None
         super().__init__(self.documentset.values())
 
     def __getitem__(self, idx):
+        # Document.load_img_pil caches the decoded page in self.img and nothing ever
+        # clears it. FeatureExtraction does reset it at page boundaries, but only on
+        # the main process's copy -- each DataLoader worker holds its own fork and
+        # caches every page it touches for the lifetime of the epoch.
+        #
+        # With shuffle=False and num_workers=10 over BullingerDB's 16502 test pages,
+        # each worker still touches ~1600 distinct pages (its batches are spread
+        # across the whole index range), and a 4064x2709 page costs ~11 MB as PIL
+        # mode "1", so the workers together held ~180 GB and the job was OOM-killed.
+        # ICDAR17's 3600 smaller pages peak near 9 GB, which is why this only shows
+        # up on the larger dataset. Lowering num_workers makes it worse, not better:
+        # fewer workers means each one touches more distinct pages.
+        #
+        # Access is sequential within a worker, so keeping just the page currently
+        # being read is enough -- each page is still decoded about once per worker.
+        if idx < 0:
+            idx = len(self) + idx
+        dataset_idx = bisect.bisect_right(self.cumulative_sizes, idx)
+        if self._last_dataset_idx is not None and self._last_dataset_idx != dataset_idx:
+            self.datasets[self._last_dataset_idx].img = None
+        self._last_dataset_idx = dataset_idx
+
         patch, pageid, writerid = super().__getitem__(idx)
         patch = self.transforms(patch)
         
