@@ -48,6 +48,18 @@ def get_args_parser():
     parser.add_argument('--dataset_window_size', default=256, type=int, help="Window size for dataset patches.")
     parser.add_argument('--model_image_size', default=224, type=int, help="Image size for the model.")
     parser.add_argument('--dataset_stride', default=224, type=int, help="Stride for dataset patches.")
+    parser.add_argument('--keypoint_mode', default='grid', type=str,
+                        choices=['grid', 'sift', 'sift_cluster'],
+                        help="How patch centres are chosen. 'grid' walks a uniform lattice at "
+                             "model_image_size*stride_factor_eval. 'sift' puts them at SIFT keypoints, "
+                             "which is what the BullingerDB paper's baselines use and what suits a "
+                             "sparse corpus: on BullingerDB only ~10%% of grid windows clear the "
+                             "foreground test, against ~42%% on ICDAR17, so a lattice spends most of "
+                             "its windows on blank paper. Ignored when --force_single_shot is set.")
+    parser.add_argument('--n_per_page', default=2000, type=int,
+                        help="Keypoints kept per page for the sift modes (the paper uses 2000).")
+    parser.add_argument('--d_min_distance', default=15, type=int,
+                        help="Minimum pixel distance between kept keypoints for the sift modes.")
     
     # what folder structure
     parser.add_argument('--train_images', type=str, default="/data/traven/iam/binary", help="Path to training images.")

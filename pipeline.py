@@ -288,16 +288,27 @@ class DC_Pipeline(Pipeline):
 def run_experiment(args):
     
     stride = int(args.model_image_size*args.stride_factor_eval)
+    # The SIFT and sift_cluster extractors have always existed in generate_keypoints'
+    # dispatch (and PatchSettings even defaults to KEYPOINT_MODE_SIFT), but nothing
+    # could reach them: this used to hard-code GRID. --keypoint_mode exposes them.
+    keypoint_mode = (KEYPOINT_MODE_SINGLESHOT if args.force_single_shot
+                     else getattr(args, 'keypoint_mode', KEYPOINT_MODE_GRID))
+    n_per_page = getattr(args, 'n_per_page', 2000)
+    d_min_distance = getattr(args, 'd_min_distance', 15)
     patches_train = PatchSettings(
-        keypoint_mode=KEYPOINT_MODE_GRID if not args.force_single_shot else KEYPOINT_MODE_SINGLESHOT, 
+        keypoint_mode=keypoint_mode,
         save_mode=PATCH_SAVEMODE_NONE, 
         d_patches=args.dataset_window_size, 
-        d_stride=stride)
+        d_stride=stride,
+        n_per_page=n_per_page,
+        d_min_distance=d_min_distance)
     patches_eval = PatchSettings(
-        keypoint_mode=KEYPOINT_MODE_GRID if not args.force_single_shot else KEYPOINT_MODE_SINGLESHOT, 
+        keypoint_mode=keypoint_mode,
         save_mode=PATCH_SAVEMODE_NONE,
         d_patches=args.model_image_size, 
-        d_stride=stride)
+        d_stride=stride,
+        n_per_page=n_per_page,
+        d_min_distance=d_min_distance)
     
     pargs = PipelineArgs(
         args.train_images,
