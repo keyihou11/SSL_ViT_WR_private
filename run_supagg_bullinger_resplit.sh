@@ -26,10 +26,16 @@ DATA=/home/atuin/b292dc/b292dc24/SSL_ViT_WR_data/bullingerdb/bullingerdb-wr-bina
 # overfitting, and ICDAR17 gives it only 3 pages per writer to learn from.
 #
 # This run changes exactly one thing: the pool of pages per writer. Batch geometry is
-# identical to the ICDAR17 runs (P=32 writers x K=3 pages for stage 1, P=6 for stage 2),
-# so per-step memory and gradient noise are unchanged. The difference is that each
-# writer here has a median of 15 pages, so --pages_per_writer 3 draws a DIFFERENT triple
-# every epoch instead of the same fixed three.
+# held identical to the ICDAR17 runs so per-step memory and gradient noise are unchanged.
+# The difference is that each writer here has a median of 15 pages, so --pages_per_writer 3
+# draws a DIFFERENT triple every epoch instead of the same fixed three.
+#
+# The geometry below is taken from sup_agg_gatedvlad_vitsmall_e60_stage2at10/config.json,
+# NOT from the argparse defaults -- job 4260661 died with a CUDA OOM at epoch 0 because it
+# used the defaults (32 writers x 16 windows) on the assumption they were what that run had
+# used. They are not: it ran 8 writers x 8 windows in stage 1 and 2 writers x 32 windows in
+# stage 2, i.e. a constant 192 crops per batch in both stages, against the defaults' 1536
+# and 864. With K=3 pages per writer the settings here reproduce that 192 exactly.
 #
 # Data is a writer-disjoint re-split of BullingerDB's official TEST half, built by
 # make_bullinger_resplit.py: 270 train / 67 val writers, 12768 / 2834 pages. The official
@@ -46,7 +52,8 @@ echo "=========================================="
 echo "Supervised gated-VLAD on a BullingerDB writer-disjoint re-split"
 echo "Job ID: $SLURM_JOB_ID   Node: $SLURMD_NODENAME   Start: $(date)"
 echo "Output: $OUT"
-echo "ICDAR17 reference (same script, same batch geometry): test_mAP 0.7938 @ep50,"
+echo "ICDAR17 reference (same script, same 192-crop batch geometry): test_mAP 0.7938"
+echo "@ep50,"
 echo "train_mAP 0.998 -- the gap this run is trying to close."
 echo "=========================================="
 
@@ -61,8 +68,10 @@ python3 -u train_supervised_aggregator.py \
   --model_checkpoint_loadmode dino \
   --extract_threshold_foreground 10 \
   --pages_per_writer 3 \
-  --stage1_writers_per_batch 32 \
-  --stage2_writers_per_batch 6 \
+  --stage1_writers_per_batch 8 \
+  --stage1_num_samples 8 \
+  --stage2_writers_per_batch 2 \
+  --stage2_max_windows_per_page 32 \
   --stage2_start_epoch 10 \
   --epochs 30 \
   --agg_num_clusters 64 \
