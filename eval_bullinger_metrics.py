@@ -1,0 +1,134 @@
+"""Score a finished BullingerDB run with the paper's full metric set.
+
+arXiv 2605.30235 reports writer retrieval as page-level leave-one-out: each page
+queries all remaining N-1 pages by cosine similarity, pages by the same writer are
+relevant. It reports mAP, Top-1/5/10, and a temporal nDCG that replaces binary
+relevance with a graded one, rel = 1 - |year_k - year_q| / T_max for same-writer
+pages and 0 otherwise, so that retrieving a writer's page from the wrong decade
+counts for less than one from the same year.
+
+pipeline.py already computes mAP and Top-1, but not Top-5/10 and not nDCG, and it
+prints rather than returns them. This reads the joblib-dumped docsets directly so a
+completed run can be rescored without recomputing features.
+
+Years come from letters.csv, joined on the letter_id embedded in each filename
+(writerID_letterID_pageNo.png); coverage is 100% on both official splits.
+"""
+import argparse
+import csv
+import os
+
+import joblib
+import numpy as np
+import torch
+
+
+def load_years(letters_csv):
+    years = {}
+    with open(letters_csv) as f:
+        for row in csv.DictReader(f):
+            y = (row.get('year') or '').strip()
+            if y:
+                years[row['letter_id']] = int(y)
+    return years
+
+
+def year_of(filename, years, sep='_'):
+    parts = os.path.splitext(filename)[0].split(sep)
+    return years.get(parts[1]) if len(parts) > 1 else None
+
+
+def score(encs, writers, years, chunk=1024, device='cpu', verbose=False):
+    """Page-level leave-one-out retrieval scoring.
+
+    encs    [N, D] document embeddings (normalized internally)
+    writers [N]    writer id per document
+    years   [N]    year per document, or -1 where unknown (those pages fall back to
+                   binary relevance, so nDCG degrades gracefully rather than erroring)
+    """
+    dev = torch.device(device)
+    X = torch.nn.functional.normalize(
+        torch.tensor(np.asarray(encs), dtype=torch.float32, device=dev), p=2, dim=1)
+    W = torch.tensor(np.asarray(writers), device=dev)
+    Y = torch.tensor(np.asarray(years), dtype=torch.float32, device=dev)
+    valid_year = Y >= 0
+    if valid_year.any():
+        t_max = float((Y[valid_year].max() - Y[valid_year].min()).item()) or 1.0
+    else:
+        t_max = 1.0
+    if verbose:
+        n_noyear = int((~valid_year).sum())
+        print(f'{X.shape[0]} pages, {len(set(np.asarray(writers).tolist()))} writers, '
+              f'{n_noyear} without a year')
+        if valid_year.any():
+            print(f'year span {int(Y[valid_year].min())}-{int(Y[valid_year].max())}, '
+                  f'T_max={t_max:.0f}')
+
+    N = X.shape[0]
+    aps, ndcgs, top = [], [], {1: 0, 5: 0, 10: 0}
+    n_scored = 0
+    discount = 1.0 / torch.log2(torch.arange(2, N + 1, device=dev, dtype=torch.float32))
+    ranks = torch.arange(1, N, device=dev, dtype=torch.float32)
+
+    for s in range(0, N, chunk):
+        e = min(s + chunk, N)
+        sims = X[s:e] @ X.T
+        rows = torch.arange(s, e, device=dev)
+        sims[torch.arange(e - s, device=dev), rows] = -float('inf')   # drop self
+        order = torch.argsort(sims, dim=1, descending=True)[:, :N - 1]
+        rel = (W[order] == W[rows].unsqueeze(1)).float()
+
+        for i in range(e - s):
+            r = rel[i]
+            if r.sum() == 0:
+                continue
+            aps.append(((torch.cumsum(r, 0) / ranks)[r > 0]).mean().item())
+            for k in top:
+                top[k] += int(r[:k].sum() > 0)
+            yq, yk = Y[rows[i]], Y[order[i]]
+            ok = (yk >= 0) & (yq >= 0)
+            grade = torch.where(ok, 1.0 - (yk - yq).abs() / t_max, torch.ones_like(yk))
+            grade = grade.clamp(min=0.0) * r
+            dcg = (grade * discount).sum()
+            idcg = (torch.sort(grade, descending=True).values * discount).sum()
+            ndcgs.append((dcg / idcg).item() if idcg > 0 else 0.0)
+            n_scored += 1
+        del sims, order, rel
+
+    return {'mAP': float(np.mean(aps)), 'nDCG': float(np.mean(ndcgs)),
+            'n_scored': n_scored,
+            **{f'top{k}': top[k] / n_scored for k in top}}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('docset', help='joblib docset, e.g. <dump_run>/docsets/test/fg_VLAD')
+    ap.add_argument('--letters_csv', default='/home/atuin/b292dc/b292dc24/SSL_ViT_WR_data/'
+                                             'bullingerdb/letters.csv')
+    ap.add_argument('--sep', default='_')
+    ap.add_argument('--chunk', type=int, default=1024,
+                    help='Query rows scored at a time; the full 16502x16502 ranking would '
+                         'be ~2.2 GB as int64 on top of the similarity matrix.')
+    ap.add_argument('--device', default='cpu', choices=['cpu', 'cuda'])
+    args = ap.parse_args()
+
+    docset = joblib.load(args.docset)
+    docs = list(docset.values())
+    encs = np.vstack([np.asarray(d.encoding).reshape(1, -1) for d in docs])
+    writers = np.array([d.writer_id for d in docs])
+    years_map = load_years(args.letters_csv)
+    years = np.array([year_of(d.filename, years_map, args.sep) or -1 for d in docs])
+
+    res = score(encs, writers, years, chunk=args.chunk, device=args.device, verbose=True)
+    print()
+    print(f"scored {res['n_scored']} queries "
+          f"(queries with no same-writer page are skipped)")
+    print(f"  mAP     {100 * res['mAP']:6.2f}")
+    print(f"  nDCG    {100 * res['nDCG']:6.2f}   (temporal, graded by |year difference|)")
+    for k in (1, 5, 10):
+        print(f"  Top-{k:<2}  {100 * res[f'top{k}']:6.2f}")
+
+
+if __name__ == '__main__':
+    main()
