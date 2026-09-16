@@ -31,10 +31,13 @@ def get_args_parser():
     parser.add_argument('--aggregate_fg', type=bool_flag, default=True, help="what to aggregate?")
     parser.add_argument('--aggregate_vlad', type=bool_flag, default=True, help="what to aggregate?")
     parser.add_argument('--aggregate_bvlad', type=bool_flag, default=False, help="what to aggregate?")
+    parser.add_argument('--aggregate_supervlad', type=bool_flag, default=False, help="Aggregate with soft top-k SuperVLAD-style encoding?")
     parser.add_argument('--aggregate_sum', type=bool_flag, default=True, help="what to aggregate?")
     parser.add_argument('--aggregate_all', type=bool_flag, default=False, help="Aggregate all features?")
 
     parser.add_argument('--aggregate_vlad_centroids', default=100, type=int, help="How many centroids to use for VLAD?")
+    parser.add_argument('--aggregate_supervlad_topk', default=5, type=int, help="How many nearest centroids receive each descriptor in SuperVLAD.")
+    parser.add_argument('--aggregate_supervlad_alpha', default=10.0, type=float, help="Soft assignment sharpness for SuperVLAD. Larger values approach hard VLAD.")
     parser.add_argument('--extract_threshold_foreground', default=1, type=int, help="How many foreground pixels to consider a patch as FG patch?")
     parser.add_argument('--extract_train', type=bool_flag, default=True, help="what to extract?")
     parser.add_argument('--extract_test', type=bool_flag, default=True, help="what to extract?")

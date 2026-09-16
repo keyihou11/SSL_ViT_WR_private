@@ -237,6 +237,9 @@ class DC_Pipeline(Pipeline):
             for encoding in [encoding for encoding, cond in [
                                 (SumPooling(), self.model_args.aggregate_sum),
                                 (VLAD(n_clusters=self.model_args.aggregate_vlad_centroids, gmp=False), self.model_args.aggregate_vlad),
+                                (SuperVLAD(n_clusters=self.model_args.aggregate_vlad_centroids,
+                                           top_k=self.model_args.aggregate_supervlad_topk,
+                                           alpha=self.model_args.aggregate_supervlad_alpha), self.model_args.aggregate_supervlad),
                                 (bVLAD(5, 0.4, 250), self.model_args.aggregate_bvlad)] # FIXME: hardcoded
                             if cond]:
                 
