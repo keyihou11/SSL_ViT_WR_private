@@ -33,10 +33,16 @@ class WriterPageBagDataset(Dataset):
             # each reading its own precomputed keypoint attribute
             # (doc.stage2_keypoints / doc.eval_keypoints).
             doc.keypoints = getattr(doc, f'{self.mode}_keypoints')
-            patches = doc.get_samples(-1)
-            if len(patches) > self.stage2_max_windows:
-                sel = np.random.choice(len(patches), self.stage2_max_windows, replace=False)
-                patches = [patches[i] for i in sel]
+            # Subsample the KEYPOINTS, not the materialized patches. This used to call
+            # get_samples(-1), building a 3x224x224 float tensor for every keypoint --
+            # 602 KB each -- and only then discard all but stage2_max_windows of them.
+            # On ICDAR17 a page carries ~470 eval keypoints at stride 56, so ~280 MB was
+            # wasted per page; a BullingerDB page carries ~3200, i.e. ~1.9 GB built and
+            # thrown away, multiplied by however many DataLoader workers are in flight.
+            # get_samples(n) already draws n indices uniformly without replacement, which
+            # is the same distribution as drawing all of them and then keeping n
+            # (verified empirically), so this is a pure cost saving.
+            patches = doc.get_samples(self.stage2_max_windows)
         bag = torch.stack(patches)  # [N_i, 3, 224, 224]
         return bag, doc.writer_id, doc.page_id
 
