@@ -172,7 +172,14 @@ class DocumentSet():
         file_count = sum(len(files) for _, _, files in os.walk(directory))  # Get the number of files
         with tqdm(total=file_count) as pbar:  # Do tqdm this way
             for root, dirs, files in os.walk(directory):  # Walk the directory
-                
+                # Sort: page_id is assigned by this enumeration and is the key under
+                # which FeatureExtraction writes each page's descriptors to disk
+                # (Document.load_features_from_disk reads str(self.page_id)). os.walk
+                # yields readdir order, which is not guaranteed stable across processes,
+                # so splitting extraction and aggregation into separate jobs could
+                # silently pair a page with another page's features. Sorting makes the
+                # assignment reproducible.
+                files = sorted(files)
                 for i, f in enumerate(files):
                     full_path = os.path.join(root, f)
                     doc_name = os.path.relpath(full_path, start=directory)

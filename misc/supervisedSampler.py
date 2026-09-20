@@ -44,6 +44,15 @@ class WriterPageBagDataset(Dataset):
             # (verified empirically), so this is a pure cost saving.
             patches = doc.get_samples(self.stage2_max_windows)
         bag = torch.stack(patches)  # [N_i, 3, 224, 224]
+        # Drop the decoded page. Document.load_img_pil caches it in doc.img and nothing
+        # clears it, so each DataLoader worker would hold every page it ever touched.
+        # One __getitem__ reads all of this page's windows, so the cache buys nothing
+        # across calls and costs everything: the eval pass walks 12768 pages, ~1600 per
+        # worker at 8 workers, and a BullingerDB page is ~11 MB as PIL mode "1" -- about
+        # 140 GB against a 117 GiB limit, which is how job 4261477 was OOM-killed.
+        # ICDAR17's 1182 pages at ~2.5 MB total ~3 GB, so this never surfaced there.
+        # ConcatDocumentDataset has the same fix for the inference-side path.
+        doc.img = None
         return bag, doc.writer_id, doc.page_id
 
 

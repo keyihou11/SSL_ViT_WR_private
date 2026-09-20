@@ -21,6 +21,7 @@ import os
 import joblib
 import numpy as np
 import torch
+from sklearn.decomposition import PCA
 
 
 def load_years(letters_csv):
@@ -111,6 +112,13 @@ def main():
                     help='Query rows scored at a time; the full 16502x16502 ranking would '
                          'be ~2.2 GB as int64 on top of the similarity matrix.')
     ap.add_argument('--device', default='cpu', choices=['cpu', 'cuda'])
+    ap.add_argument('--pca', type=int, default=None, metavar='D',
+                    help='Also score after fitting PCA(n_components=D, whiten=True) on the '
+                         'TRAIN docset and applying it to test, which is what '
+                         'retrieval.py does for its PCA^t_<D> rows. Needs --train_docset.')
+    ap.add_argument('--train_docset', default=None,
+                    help='Train-side docset the PCA is fitted on; defaults to the test path '
+                         'with /test/ swapped for /train/.')
     args = ap.parse_args()
 
     docset = joblib.load(args.docset)
@@ -122,12 +130,43 @@ def main():
 
     res = score(encs, writers, years, chunk=args.chunk, device=args.device, verbose=True)
     print()
+    print('--- PrePCA ---')
     print(f"scored {res['n_scored']} queries "
           f"(queries with no same-writer page are skipped)")
     print(f"  mAP     {100 * res['mAP']:6.2f}")
     print(f"  nDCG    {100 * res['nDCG']:6.2f}   (temporal, graded by |year difference|)")
     for k in (1, 5, 10):
         print(f"  Top-{k:<2}  {100 * res[f'top{k}']:6.2f}")
+
+    if args.pca:
+        train_path = args.train_docset or args.docset.replace('/test/', '/train/')
+        train_docs = list(joblib.load(train_path).values())
+        train_encs = np.vstack([np.asarray(d.encoding).reshape(1, -1) for d in train_docs])
+        print()
+        print(f'--- PCA^t_{args.pca} (fitted on {train_encs.shape[0]} train pages, whiten=True) ---')
+        # Guard the degenerate case. Asking for as many components as the data has
+        # dimensions can include directions whose variance is exactly 0 -- the
+        # cls_SumPooling train matrix here is 384-dimensional but has numerical rank
+        # 376. Whitening divides by sqrt(variance), so those directions get amplified
+        # by ~1e7 and swamp the cosine similarity: scoring cls_SumPooling at
+        # n_components=384 gives mAP 4.40, against 75.18 once the zero-variance
+        # direction is dropped (and 75.20 from the pipeline's own run, whose LAPACK
+        # build evidently discarded it). The value at full rank is not meaningful,
+        # and it is reproducible, so it looks like a result rather than an artifact.
+        pca = PCA(n_components=args.pca, whiten=True)
+        pca.fit(train_encs)
+        keep = int((pca.explained_variance_ > 1e-9).sum())
+        if keep < args.pca:
+            print(f'  NOTE: only {keep} of {args.pca} components have non-zero variance; '
+                  f'refitting with {keep} to avoid whitening a null direction')
+            pca = PCA(n_components=keep, whiten=True).fit(train_encs)
+        res_p = score(pca.transform(encs), writers, years,
+                      chunk=args.chunk, device=args.device)
+        print(f"  mAP     {100 * res_p['mAP']:6.2f}   ({100 * (res_p['mAP'] - res['mAP']):+.2f} vs PrePCA)")
+        print(f"  nDCG    {100 * res_p['nDCG']:6.2f}   ({100 * (res_p['nDCG'] - res['nDCG']):+.2f})")
+        for k in (1, 5, 10):
+            print(f"  Top-{k:<2}  {100 * res_p[f'top{k}']:6.2f}   "
+                  f"({100 * (res_p[f'top{k}'] - res[f'top{k}']):+.2f})")
 
 
 if __name__ == '__main__':
