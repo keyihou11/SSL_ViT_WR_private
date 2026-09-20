@@ -1,7 +1,7 @@
 #!/bin/bash -l
 #SBATCH --job-name=var_extract
-#SBATCH --gres=gpu:a100:1
-#SBATCH --partition=a100
+#SBATCH --gres=gpu:a40:1
+#SBATCH --partition=a40
 #SBATCH --time=12:00:00
 #SBATCH --output=/home/atuin/b292dc/b292dc24/logs/var_extract_%j.out
 #SBATCH --error=/home/atuin/b292dc/b292dc24/logs/var_extract_%j.err
@@ -24,6 +24,13 @@ conda activate ssl-vit-wr
 # main_cmd.py nor pipeline.py seeds numpy. Each aggregation run therefore draws a fresh
 # codebook by itself, with no code change needed.
 #
+# Runs on a40, not a100. The baseline's identical extraction peaked at 3.3 GB of GPU
+# memory at 52% utilisation -- the bottleneck is CPU-side cropping and I/O, not the
+# GPU -- so a 48 GB a40 is ample. It also avoids a scheduling trap: jobs land with
+# Features=a100_40, and the a100 nodes carrying free GPUs are the a100_80 half, so an
+# a100 request sat Pending for four hours behind a partition that was, for its own
+# feature subset, full. a40 had 16 free GPUs and nothing queued.
+
 # Splitting extraction from aggregation is only safe because page_id -- the key under
 # which features are written and read back -- is now assigned from a sorted listing
 # (misc/documentSet.py). Before that it came from os.walk order, which is not guaranteed

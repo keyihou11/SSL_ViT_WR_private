@@ -180,33 +180,32 @@ class  FeatureExtraction():
                     f_cls = x[:, 0]
                     f_all = x[:, 1:]#.mean(dim=1)
                 
-                max_id = page_ids.max()
-                
-                curr_doc = page_ids == curr_idx
-                F_fg.append(f[curr_doc].cpu().detach())
-                F_all.append(f_all[curr_doc].cpu().detach())
-                F_cls.append(f_cls[curr_doc].cpu().detach())
-                
-                while curr_idx < max_id:
-                    
-                    # there exists a higher id                    
-                    if sum(page_ids == curr_idx) == 0:
-                        curr_idx += 1
-                        continue
+                # Flush whenever the page changes, keyed to the page being buffered.
+                #
+                # The previous version walked `while curr_idx < page_ids.max()` and, when
+                # the current page had no rows in this batch, did `curr_idx += 1; continue`
+                # -- advancing the index while the buffer still held that page's rows from
+                # earlier batches. That happens precisely when a page's patches end exactly
+                # on a batch boundary, and it corrupted two pages each time: the finished
+                # page was never written, and its buffered rows were then saved under the
+                # NEXT page's id, whose own rows were never collected. On BullingerDB's
+                # test split (16502 pages, batch 500) it hit 38 boundaries, so 38 pages had
+                # no file at all -- load_features_from_disk silently substitutes
+                # torch.zeros((1, 384)) -- and 38 more carried their predecessor's
+                # descriptors. Verified by page id: the missing set was exactly the pages
+                # whose cumulative patch count is a multiple of 500, and e.g. page 883
+                # (55 windows) held its predecessor's 154.
+                for pid in page_ids.unique(sorted=True).tolist():
+                    if pid != curr_idx:
+                        self.save_features(F_fg, F_all, F_cls, str(curr_idx))
+                        list(docset.values())[curr_idx].img = None
+                        F_fg, F_all, F_cls = [], [], []
+                        curr_idx = pid
 
-                    # save current one - all items have been appended.
-                    self.save_features(F_fg, F_all, F_cls, str(curr_idx))
-                    list(docset.values())[curr_idx].img = None
-
-                    F_fg, F_all, F_cls = [], [], []
-                    
-                    # increment to new index
-                    curr_idx += 1
-                    
-                    curr_doc = page_ids == curr_idx
-                    F_fg.append(f[curr_doc].cpu().detach())
-                    F_all.append(f_all[curr_doc].cpu().detach())
-                    F_cls.append(f_cls[curr_doc].cpu().detach())
+                    sel = page_ids == pid
+                    F_fg.append(f[sel].cpu().detach())
+                    F_all.append(f_all[sel].cpu().detach())
+                    F_cls.append(f_cls[sel].cpu().detach())
                     
         # save last index
         self.save_features(F_fg, F_all, F_cls, str(curr_idx))
