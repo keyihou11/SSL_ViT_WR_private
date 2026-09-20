@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=var_agg
-#SBATCH --gres=gpu:a40:1
+#SBATCH --gres=gpu:a40:2
 #SBATCH --partition=a40
 #SBATCH --cpus-per-task=32
 #SBATCH --time=24:00:00
@@ -21,6 +21,11 @@ conda activate ssl-vit-wr
 # per replicate. --extract=false means load_model() is never called and no GPU is used;
 # the a40 request only exists because alex allocates memory strictly per CPU
 # (MaxMemPerCPU=7500) and there is no CPU-only partition. --cpus-per-task=32 buys
+# Two GPUs are requested only to obtain 32 CPUs: the site caps CPUs per GPU at 16
+# (128 cores / 8 cards), so one card with --cpus-per-task=32 is rejected outright
+# ("Too many tasks/CPUs per GPU requested"). Both cards sit idle -- aggregation never
+# calls load_model() -- but 16 CPUs would cap memory at 117 GiB, and the baseline run
+# already touched 107.8 GiB during its fg_VLAD pass, which is the pass repeated here.
 # 234 GiB instead of the 117 GiB that killed two earlier jobs at their aggregation peak.
 #
 # Only fg_VLAD and fg_SuperVLAD are aggregated: they are the two top methods and the
