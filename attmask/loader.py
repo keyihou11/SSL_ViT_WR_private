@@ -63,7 +63,14 @@ class ImageFolderMask(ImageFolder):
     def __getitem__(self, index):
         # output = super(ImageFolderMask, self).__getitem__(index)
         output, writer, page = self.dataset[index]
-        
+
+        # DataAugmentationMorph returns (crops, boxes); boxes carries the (i, j, h, w)
+        # rectangle of each global crop so ClusterWiseVICRegLoss can restrict its
+        # invariance term to the region the two crops share.
+        if isinstance(output, tuple) and len(output) == 2:
+            crops, boxes = output
+            return crops, boxes, writer
+
         return output, writer
                 
         # masks = []

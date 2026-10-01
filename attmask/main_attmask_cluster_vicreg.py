@@ -38,6 +38,7 @@ from PIL import ImageFile
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 from torchvision import transforms, datasets
+from torchvision.transforms import functional as TF
 from kornia import morphology as morph
 
 from torch.utils.tensorboard import SummaryWriter
@@ -143,6 +144,17 @@ def get_args_parser():
         help='Minimum foreground pixels for tokens used by cluster-wise VICReg.')
     parser.add_argument('--cluster_vicreg_momentum', default=0.99, type=float,
         help='EMA momentum for online cluster-center updates.')
+    parser.add_argument('--cluster_vicreg_overlap_only', default=False, type=utils.bool_flag,
+        help="Restrict the cluster-VICReg invariance term to patch tokens whose crops cover "
+             "the SAME part of the page. The two global crops are independent "
+             "RandomResizedCrops of one window, so by default the term asks each cluster's "
+             "aggregate to be identical across two different pieces of handwriting -- i.e. "
+             "it asks the patch tokens to discard exactly the local detail that writer "
+             "retrieval reads. That matches what was measured: on ICDAR17 the variants "
+             "improve the CLS-token proxy (0.797 -> 0.805-0.809) while the full "
+             "patch-token pipeline falls from 80.9 to 73. With this on, invariance is "
+             "asked only of the shared region, so it constrains appearance (blur, "
+             "erosion/dilation) rather than content.")
     parser.add_argument('--cluster_vicreg_min_mass', default=1e-3, type=float,
         help='Minimum assignment mass for a cluster to be compared across views.')
     parser.add_argument('--cluster_vicreg_weight_power', default=0.0, type=float,
@@ -980,6 +992,50 @@ class ClusterWiseVICRegLoss(nn.Module):
             foreground_mask[empty] = True
         return foreground_mask
 
+    @staticmethod
+    def _overlap_masks(crop_boxes, n_tokens, num_crops, device):
+        """Which patch tokens of each global crop fall inside the region both crops share.
+
+        crop_boxes is [B, num_crops, 4] holding each crop's (i, j, h, w) on the source
+        window. A crop is resized to a square and split into a g x g patch grid, so patch
+        (r, c) of crop k has its centre at i_k + (r + 0.5) / g * h_k on the source window,
+        and likewise in x. A token counts as shared when that centre lies in the
+        intersection of the two crop rectangles. Returns one boolean mask per crop, or
+        None if the grid is not square (nothing to map).
+        """
+        if crop_boxes is None or crop_boxes.dim() != 3 or crop_boxes.shape[1] < 2:
+            return None
+        g = int(round(math.sqrt(n_tokens)))
+        if g * g != n_tokens:
+            return None
+
+        boxes = crop_boxes[:, :num_crops].float().to(device)        # [B, C, 4]
+        i, j, h, w = boxes[..., 0], boxes[..., 1], boxes[..., 2], boxes[..., 3]
+
+        # intersection of all the crop rectangles, per sample
+        top = i.max(dim=1).values
+        left = j.max(dim=1).values
+        bottom = (i + h).min(dim=1).values
+        right = (j + w).min(dim=1).values
+
+        steps = (torch.arange(g, device=device, dtype=torch.float32) + 0.5) / g
+        rows = steps.view(g, 1).expand(g, g).reshape(-1)          # [n_tokens]
+        cols = steps.view(1, g).expand(g, g).reshape(-1)
+
+        masks = []
+        for c in range(num_crops):
+            y = i[:, c].unsqueeze(1) + rows.unsqueeze(0) * h[:, c].unsqueeze(1)
+            x = j[:, c].unsqueeze(1) + cols.unsqueeze(0) * w[:, c].unsqueeze(1)
+            inside = ((y >= top.unsqueeze(1)) & (y < bottom.unsqueeze(1)) &
+                      (x >= left.unsqueeze(1)) & (x < right.unsqueeze(1)))
+            # a sample whose crops barely intersect would contribute no tokens at all;
+            # fall back to the unrestricted mask for those rather than dropping them
+            empty = inside.sum(dim=1) == 0
+            if empty.any():
+                inside[empty] = True
+            masks.append(inside)
+        return masks
+
     def _cluster_residuals(self, tokens, mask):
         bsz, n_tokens, dim = tokens.shape
         topk = min(max(1, self.topk), self.n_clusters)
@@ -1012,7 +1068,7 @@ class ClusterWiseVICRegLoss(nn.Module):
         active = mass >= self.min_mass
         return residuals, active, keep_prob
 
-    def forward(self, backbone_tokens, images, args):
+    def forward(self, backbone_tokens, images, args, crop_boxes=None):
         zero = backbone_tokens.sum() * 0.0
         num_crops = args.global_crops_number
         if num_crops < 2 or backbone_tokens.shape[0] % num_crops != 0:
@@ -1027,6 +1083,11 @@ class ClusterWiseVICRegLoss(nn.Module):
 
         crop_tokens = patch_tokens.chunk(num_crops, dim=0)
         crop_masks = foreground_mask.chunk(num_crops, dim=0)
+        if getattr(args, 'cluster_vicreg_overlap_only', False) and crop_boxes is not None:
+            overlap = self._overlap_masks(crop_boxes, patch_tokens.shape[1], num_crops,
+                                          patch_tokens.device)
+            if overlap is not None:
+                crop_masks = tuple(m & o for m, o in zip(crop_masks, overlap))
         cluster_repr, cluster_active = [], []
         gate_keep_sum = zero.new_tensor(0.0)
         gate_keep_count = zero.new_tensor(0.0)
@@ -1140,7 +1201,8 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, cluster_vi
         
          
     
-    for it, (images, labels) in enumerate(metric_logger.log_every(data_loader, 10, header)):
+    for it, batch in enumerate(metric_logger.log_every(data_loader, 10, header)):
+        images, crop_boxes, labels = (batch if len(batch) == 3 else (batch[0], None, batch[1]))
         # update weight decay and learning rate according to their schedule
         it = len(data_loader) * epoch + it  # global training iteration
         for i, param_group in enumerate(optimizer.param_groups):
@@ -1151,6 +1213,8 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, cluster_vi
 
         # move images to gpu
         images = [im.cuda(non_blocking=True) for im in images]
+        if crop_boxes is not None:
+            crop_boxes = crop_boxes.cuda(non_blocking=True)
         # masks = [msk.cuda(non_blocking=True) for msk in masks]   
         
          
@@ -1268,7 +1332,7 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, cluster_vi
                     cluster_weight_entropy,
                     cluster_center_shift,
                     cluster_gate_keep_mean,
-                ) = cluster_vicreg_loss(crop_backbone_tokens, images, args)
+                ) = cluster_vicreg_loss(crop_backbone_tokens, images, args, crop_boxes)
                 loss = loss + args.cluster_vicreg_lambda * loss_cluster_vicreg
                 all_loss['cluster_vicreg'] = loss_cluster_vicreg.detach()
                 all_loss['cluster_vicreg_inv'] = cluster_inv
@@ -1562,9 +1626,15 @@ class DataAugmentationMorph(object):
             #transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
         ])
 
-        # first global crop
+        # The two global crops are cropped explicitly in __call__ rather than inside these
+        # Compose pipelines, so the crop rectangle can be recorded. ClusterWiseVICRegLoss
+        # needs it to tell which patch tokens of crop 1 and crop 2 cover the same part of
+        # the page; see --cluster_vicreg_overlap_only.
+        self.global_crop_size = 224
+        self.global_crops_scale = global_crops_scale
+
+        # first global crop (everything after the crop itself)
         self.global_transfo1 = transforms.Compose([
-            transforms.RandomResizedCrop(224, scale=global_crops_scale, interpolation=Image.BICUBIC),
             #flip_and_color_jitter,
             #utils.GaussianBlur(1.0),
             utils.GaussianBlur(0.25),
@@ -1572,9 +1642,8 @@ class DataAugmentationMorph(object):
             transforms.RandomApply([Erosion()], p=0.5),
             transforms.RandomApply([Dilation()], p=0.5),
         ])
-        # second global crop
+        # second global crop (everything after the crop itself)
         self.global_transfo2 = transforms.Compose([
-            transforms.RandomResizedCrop(224, scale=global_crops_scale, interpolation=Image.BICUBIC),
             #flip_and_color_jitter,
             utils.GaussianBlur(0.1),
             #utils.Solarization(0.2),
@@ -1594,10 +1663,22 @@ class DataAugmentationMorph(object):
             transforms.RandomApply([Dilation()], p=0.5),
         ])
 
+    def _global_crop(self, image, transfo):
+        """Crop as RandomResizedCrop would, but return the rectangle alongside."""
+        i, j, h, w = transforms.RandomResizedCrop.get_params(
+            image, scale=self.global_crops_scale, ratio=(3. / 4., 4. / 3.))
+        cropped = TF.resized_crop(image, i, j, h, w,
+                                  [self.global_crop_size, self.global_crop_size],
+                                  interpolation=TF.InterpolationMode.BICUBIC)
+        return transfo(cropped), (i, j, h, w)
+
     def __call__(self, image):
         crops = []
-        crops.append(self.global_transfo1(image))
-        crops.append(self.global_transfo2(image))
+        boxes = []
+        for transfo in (self.global_transfo1, self.global_transfo2):
+            crop, box = self._global_crop(image, transfo)
+            crops.append(crop)
+            boxes.append(box)
         for _ in range(self.local_crops_number):
             crops.append(self.local_transfo(image))
             
@@ -1606,7 +1687,7 @@ class DataAugmentationMorph(object):
         
         avgs = [(self.avg2d(im).mean(0)>=self.n_fg).float().flatten() for im in crops]
              
-        return crops
+        return crops, torch.tensor(boxes, dtype=torch.int32)
 
 
 if __name__ == '__main__':
