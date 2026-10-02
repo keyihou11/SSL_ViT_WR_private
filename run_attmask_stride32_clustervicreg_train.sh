@@ -1,6 +1,7 @@
 #!/bin/bash -l
 #SBATCH --job-name=s32_cv
 #SBATCH --gres=gpu:a100:2
+#SBATCH --constraint=a100_80
 #SBATCH --partition=a100
 #SBATCH --time=24:00:00
 #SBATCH --output=/home/atuin/b292dc/b292dc24/logs/s32_cv_%j.out
@@ -39,6 +40,13 @@ OUT=/home/atuin/b292dc/b292dc24/SSL_ViT_WR_outputs/attmask_stride32_clustervicre
 # clusters, topk 5, alpha 10, momentum 0.99, min_mass 1e-3). So the only difference from
 # the 80.91 baseline is the auxiliary loss, and the only difference from the 71.67
 # hybrid run is the training recipe -- giving a 2x2.
+#
+# Runs on the 80 GB a100s (--constraint=a100_80). The first attempt, job 4427434, hit a
+# CUDA OOM after 65 minutes: 36.4 GB allocated of the 40 GB card. The plain stride-32
+# baseline already sits near that ceiling, and cluster-VICReg adds a Python loop that
+# builds a separate mse_loss and two layer_norms per active cluster, each retaining its
+# activations. Dropping the batch size would have fixed it too, but batch size is the one
+# thing this comparison must hold against the 80.91 baseline, so buy memory instead.
 #
 # --load_from checkpoint.pth is unconditional: restart_from_checkpoint returns
 # immediately when the file is absent, so the first job in a chain starts fresh and any
