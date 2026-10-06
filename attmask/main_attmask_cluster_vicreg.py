@@ -1456,7 +1456,16 @@ class iBOTLoss(nn.Module):
         self.ngcrops = ngcrops
         self.nlcrops = nlcrops
         self.ncrops = ngcrops + nlcrops
-        self.register_buffer("center", torch.zeros(1, out_dim))
+        # Registered 3-D to match what update_center actually produces and what every
+        # saved checkpoint already contains. teacher_cls is [B, n_cls_tokens, out_dim],
+        # so cls_center = sum(teacher_cls, dim=0, keepdim=True) is [1, 1, out_dim], and
+        # update_center REASSIGNS self.center rather than writing into it -- so after the
+        # very first step the buffer silently became [1, 1, out_dim] while __init__ still
+        # declared [1, out_dim]. Nothing noticed until a resume: load_state_dict raises on
+        # a size mismatch even with strict=False, so every --load_from in this repo failed
+        # at the first attempt (jobs 4432343, 4432344). Broadcasting makes the two shapes
+        # numerically identical in the forward pass, so this only fixes the bookkeeping.
+        self.register_buffer("center", torch.zeros(1, 1, out_dim))
         self.register_buffer("center2", torch.zeros(1, 1, patch_out_dim))
         self.lambda1 = lambda1
         self.lambda2 = lambda2
