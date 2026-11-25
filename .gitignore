@@ -5,3 +5,12 @@ outputs/
 cluster_centers.pkl
 *.out
 *.err
+
+# local only: slides, figure images, editor/backup files
+*.pptx
+figures/**/*.png
+figures/**/*.pdf
+figures/**/*.npz
+figures/**/*.npy
+*.orig
+*.code-workspace

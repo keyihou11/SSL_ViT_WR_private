@@ -1,0 +1,415 @@
+% =====================================================================
+%  Algorithms, complexity and measured resource usage
+%  Preamble: \usepackage{algorithm,algpseudocode,booktabs,amsmath,amssymb}
+%  Suggested placement: the algorithm blocks (Sec. "Algorithmic summary")
+%  as a new Sec. 3.7 at the end of Chapter 3, the measured-cost part as a
+%  new Sec. 4.8 before the evaluation summary.  Numbers are traceable via
+%  the SLURM job IDs: wall time and host RAM from sacct (Elapsed, MaxRSS),
+%  "allocated" GPU memory from torch.cuda.max_memory_allocated in the
+%  training logs, "process peak" GPU memory from the nvidia-smi table the
+%  cluster appends to every job log, stage times from tqdm progress bars.
+% =====================================================================
+
+\section{Algorithmic Summary and Complexity}
+\label{sec:algorithms}
+
+This section restates the methods of this chapter as pseudocode and gives
+the asymptotic time and memory cost of each. The measured running times
+and memory footprints are reported in Section~\ref{sec:compute-cost}.
+
+\paragraph{Notation.}
+The notation follows the preceding sections where possible.
+The ViT-S/16 backbone has $L=12$ blocks, $D=384$ channels and $h=6$
+attention heads. A $224\times224$ window yields $n=196$ patch tokens plus
+one \texttt{[CLS]} token, and a $96\times96$ local crop yields $n_\ell=36$.
+$V_g=2$ and $V_\ell=8$ are the numbers of global and local views, and $B$
+is the batch size per GPU.
+A page is covered by $W$ windows and yields $T$ foreground descriptors
+(Eq.~3.64).
+$K$ is the number of clusters, $k$ the Soft Top-$k$ neighbourhood, $d$
+the PCA dimension, and $P$ the number of pages in a retrieval split.
+One forward pass of the ViT over $m$ tokens costs
+\[
+  C(m)=\mathcal{O}\!\left(L\,(m^2D+mD^2)\right).
+\]
+
+% ---------------------------------------------------------------------
+\subsection{Self-supervised pre-training with an auxiliary objective}
+% ---------------------------------------------------------------------
+
+All label-free objectives of Sections~3.3--3.5 are added to the same
+AttMask/iBOT training step. Algorithm~\ref{alg:pretrain} shows this step
+with a generic auxiliary term $\mathcal{L}_{\mathrm{aux}}$, and
+Algorithm~\ref{alg:aux} specifies the five auxiliary terms.
+
+\begin{algorithm}[t]
+\caption{AttMask/iBOT pre-training step with an auxiliary objective}
+\label{alg:pretrain}
+\begin{algorithmic}[1]
+\Require binarised training windows; student $f_\theta$, teacher $f_\xi$;
+  auxiliary weight $\lambda_{\mathrm{aux}}$; schedules $\eta_t$, $\mathrm{wd}_t$, $m_t$
+\For{$t=1,\dots,T_{\mathrm{iter}}$}
+  \State sample $B$ windows; build $V_g$ global ($224$) and $V_\ell$ local ($96$) crops of each
+  \State $(z_T,A)\gets f_\xi(\text{global crops})$ \Comment{teacher, with attention maps}
+  \State $\mathcal{M}\gets\textsc{AttMask}_{\text{high}}(A)$ \Comment{mask the most-attended patches}
+  \State $z_S\gets f_\theta(\text{global crops},\mathcal{M})$;\ \ $z_S^{\mathrm{loc}}\gets f_\theta(\text{local crops})$
+  \State $\mathcal{L}\gets\mathcal{L}_{\mathrm{iBOT}}(z_S,z_S^{\mathrm{loc}},z_T,\mathcal{M})$
+  \State $H\gets$ backbone patch tokens of the global crops; $F\gets$ foreground patches \Comment{SIGReg: $\ge1$ ink pixel}
+  \State $\mathcal{L}\gets\mathcal{L}+\lambda_{\mathrm{aux}}\,\mathcal{L}_{\mathrm{aux}}(H,F)$ \Comment{Algorithm~\ref{alg:aux}}
+  \State $\theta\gets\textsc{AdamW}(\theta,\nabla_\theta\mathcal{L},\eta_t,\mathrm{wd}_t)$;\ \ $\xi\gets m_t\xi+(1-m_t)\theta$
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Auxiliary objectives $\mathcal{L}_{\mathrm{aux}}(H,F)$ for a pair of global crops $c_1,c_2$ of the same page}
+\label{alg:aux}
+\begin{algorithmic}[1]
+\Statex \textbf{SIGReg (Sec.~3.3, raw foreground target)}
+\State $H\gets$ tokens of an extra \emph{unmasked} student pass; $Z\gets\textsc{LayerNorm}(H_F)$, at most $n_s$ rows, FP32
+\State draw $S$ random unit directions $u_1,\dots,u_S$
+\State \Return $\frac1S\sum_{j}\textsc{EppsPulley}(Zu_j)$ \Comment{Eq.~3.4}
+\Statex \textbf{Crop-level consistency (Sec.~3.4.1)}
+\State $z^{(c)}\gets\frac{1}{|F_c|}\sum_{p\in F_c}h_p^{(c)}$ for $c\in\{c_1,c_2\}$ \Comment{Eq.~3.7}
+\State \Return $\mathcal{L}_{\mathrm{inv}}+\mathcal{L}_{\mathrm{var}}+0.04\,\mathcal{L}_{\mathrm{cov}}$ on the batch of $(z^{(c_1)},z^{(c_2)})$ \Comment{Eq.~3.9}
+\Statex \textbf{Local patch-level consistency (Sec.~3.4.2)}
+\State $S_{ij}\gets\cos(h_i^{(c_1)},h_j^{(c_2)})$ for all foreground pairs
+\State $\mathcal{M}\gets\{(i,j):j=\arg\max_{j'}S_{ij'}\wedge i=\arg\max_{i'}S_{i'j}\}$ \Comment{mutual nearest neighbours}
+\State \Return VICReg on the matched rows $\{(h_i^{(c_1)},h_j^{(c_2)})\}_{(i,j)\in\mathcal{M}}$ \Comment{Eq.~3.15}
+\Statex \textbf{Cluster-VICReg (Sec.~3.5)}
+\State $v_{b,k}^{(c)}\gets\sum_i a_{i,k}^{(c)}(h_i^{(c)}-c_k)$; \ $m_{b,k}\gets$ cluster $k$ active in both crops \Comment{Eqs.~3.21, 3.25}
+\If{mixed} \Return VICReg on all rows with $m_{b,k}=1$ \Comment{Eq.~3.29}
+\ElsIf{fully cluster-wise} \Return $\frac{1}{|\mathcal{K}_{\mathrm{valid}}|}\sum_k$ VICReg on the $N_k$ rows of cluster $k$ \Comment{Eq.~3.38}
+\Else \ \Comment{hybrid; learnable weighting replaces $\frac1{|\mathcal{K}|}$ by $w_k$ of Eq.~3.55 and adds $\lambda_w\mathcal{L}_{\mathrm{weight}}$}
+  \State \Return $\lambda_{\mathrm{inv}}\frac{1}{|\mathcal{K}_{\mathrm{valid}}|}\sum_k\mathcal{L}_{\mathrm{inv},k}+\lambda_{\mathrm{var}}\mathcal{L}^{\mathrm{global}}_{\mathrm{var}}+\lambda_{\mathrm{cov}}\mathcal{L}^{\mathrm{global}}_{\mathrm{cov}}$ \Comment{Eq.~3.46}
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Complexity.}
+One training step costs
+$\mathcal{O}\!\big(B[(2V_g+\mathbb{1}_{\mathrm{SIG}}V_g)\,C(n)+V_\ell\,C(n_\ell)]\big)$
+for the teacher and student passes plus the cost of the auxiliary term.
+Only SIGReg needs a second, unmasked student pass over the global crops,
+because its target is the raw token that VLAD later pools. The VICReg
+variants reuse the tokens of the existing pass. The auxiliary terms cost:
+\begin{itemize}
+\item \emph{SIGReg:} $\mathcal{O}(n_sDS+n_sSE)$ with $S=128$ slices and
+  $E=17$ test points, i.e.\ about $2\times10^8$ multiply--adds for
+  $n_s=4096$. This is negligible next to the extra ViT pass.
+\item \emph{Crop-level VICReg:} $\mathcal{O}(BnD)$ for the means and
+  $\mathcal{O}(BD^2)$ for the covariance term.
+\item \emph{Local VICReg:} $\mathcal{O}(Bn^2D)$ for the token similarity
+  matrices of the crop pairs, and $\mathcal{O}(|\mathcal{M}|D^2)$ for the
+  VICReg statistics. Its memory is $\mathcal{O}(Bn^2)$.
+\item \emph{Cluster-VICReg:} $\mathcal{O}(BnKD)$ to assign the tokens and
+  accumulate the residuals, and $\mathcal{O}(BKD)$ memory per view for the
+  cluster representations. The mixed and hybrid variants estimate one
+  $D\times D$ covariance from up to $BK$ rows, at cost $\mathcal{O}(BKD^2)$.
+  The fully cluster-wise variant estimates $K$ separate covariances. The
+  total cost is still $\mathcal{O}(BKD^2)$, but it needs
+  $\mathcal{O}(KD^2)$ memory, and each covariance comes from only
+  $N_k\le B=128<D$ rows, so it has rank below $D$. This is the estimation
+  problem discussed in Section~5.1. Learnable weighting adds only
+  $\mathcal{O}(K)$.
+\end{itemize}
+Training memory is dominated by the stored attention maps,
+$\mathcal{O}(BV L hn^2)$, plus four copies of the $\approx22$\,M backbone
+parameters: student, teacher and the two AdamW moments.
+
+% ---------------------------------------------------------------------
+\subsection{Page encoding and retrieval}
+% ---------------------------------------------------------------------
+
+\begin{algorithm}[t]
+\caption{Dense extraction of foreground descriptors from one page}
+\label{alg:extract}
+\begin{algorithmic}[1]
+\Require binarised page; frozen backbone $f$; stride $S$; ink threshold $t_{\mathrm{fg}}=10$; window filter $r$ ($0.025$ in the reference protocol, otherwise $0$)
+\State $\mathcal{W}\gets$ all $224\times224$ windows on a grid of stride $S$ whose ink fraction exceeds $r$
+\For{each batch of 500 windows in $\mathcal{W}$} \Comment{GPU, no gradients}
+  \State $(c,H)\gets f(\text{batch})$ \Comment{\texttt{[CLS]} and $n=196$ patch tokens per window}
+  \State keep $c$; keep $H_{j,i}$ iff patch $i$ of window $j$ has $\ge t_{\mathrm{fg}}$ ink pixels
+\EndFor
+\State \Return the page's $T$ foreground descriptors $X=\{x_t\}_{t=1}^{T}$ (written to disk)
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Codebook fitting and VLAD / Soft Top-$k$ VLAD encoding}
+\label{alg:vlad}
+\begin{algorithmic}[1]
+\Require foreground descriptors of the training pages; $K=100$; for Soft Top-$k$: $k=5$, $\alpha=10$
+\State $\{c_j\}_{j=1}^K\gets\textsc{MiniBatchKMeans}$ on a fraction $\rho_{\mathrm{cb}}$ of each training page's descriptors
+\Function{Encode}{$X=\{x_t\}_{t=1}^T$}
+  \For{$t=1,\dots,T$}
+    \If{hard VLAD} $j^\ast\gets\arg\min_j\lVert x_t-c_j\rVert$;\ \ $v_{j^\ast}\mathrel{+}=x_t-c_{j^\ast}$ \Comment{Eqs.~3.68--3.69}
+    \Else\ \ $\mathcal{N}_k(x_t)\gets k$ nearest centres;\ \ $w_{tj}\gets$ Eq.~3.72;\ \ $v_j\mathrel{+}=w_{tj}(x_t-c_j)$ for $j\in\mathcal{N}_k(x_t)$
+    \EndIf
+  \EndFor
+  \If{Soft Top-$k$} $v_j\gets v_j/(\lVert v_j\rVert_2+\epsilon)$ \Comment{intra-normalisation, Eq.~3.75}\EndIf
+  \State $v\gets[v_1^\top,\dots,v_K^\top]^\top$;\ \ $v\gets\operatorname{sign}(v)\sqrt{|v|}$;\ \ $v\gets v/\lVert v\rVert_2$ \Comment{$KD=38{,}400$}
+  \State \Return $v$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{PCA whitening and leave-one-out retrieval (Sec.~4.1.1)}
+\label{alg:retrieval}
+\begin{algorithmic}[1]
+\Require training encodings $E^{\mathrm{tr}}$; test encodings $E\in\mathbb{R}^{P\times KD}$ with writer labels $y$
+\State fit $\textsc{PCA}(d=384,\text{whiten})$ on $E^{\mathrm{tr}}$;\ \ $\tilde E\gets\ell_2$-normalised $\textsc{PCA}(E)$
+\State $S\gets\tilde E\tilde E^\top$;\ \ $S_{qq}\gets-\infty$ \Comment{cosine similarity, query excluded}
+\For{each query $q$}
+  \State rank the gallery by $S_{q,:}$;\ \ \textbf{if} no same-writer page exists \textbf{then} skip $q$
+  \State compute $\mathrm{AP}(q)$ (Eq.~4.4) and Top-1 (Eq.~4.1)
+\EndFor
+\State \Return mAP (Eq.~4.5) and Top-1
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Complexity.}
+\begin{itemize}
+\item \emph{Feature extraction} (Algorithm~\ref{alg:extract}) costs
+  $\mathcal{O}(W\,C(n))$ per page. $W$ grows as $1/S^2$, so lowering the
+  stride from $224$ to $56$ multiplies the work by about $16$. GPU memory
+  is $\mathcal{O}(500\,(hn^2+nD))$ per batch, because no gradients are
+  stored. The output is $\mathcal{O}(TD)$ per page, i.e.\ $1.5$\,kB per
+  FP32 descriptor.
+\item \emph{Codebook} (Algorithm~\ref{alg:vlad}): mini-batch $k$-means with
+  $I$ iterations of batch size $\beta$ costs $\mathcal{O}(I\beta KD)$ time,
+  but needs the whole descriptor sample in RAM.
+\item \emph{Encoding} a page costs $\mathcal{O}(TD\log K)$ for the KD-tree
+  queries on average ($\mathcal{O}(TKD)$ in the worst case), plus
+  $\mathcal{O}(TD)$ to accumulate hard VLAD residuals or $\mathcal{O}(TkD)$
+  for Soft Top-$k$ VLAD. The implementation builds a dense $T\times K$
+  assignment matrix for hard VLAD, so its working memory is
+  $\mathcal{O}(T(K+D))$. Neither encoder has trainable parameters.
+\item \emph{Retrieval} (Algorithm~\ref{alg:retrieval}): the PCA fit is an
+  SVD of an $N_{\mathrm{tr}}\times KD$ matrix with $N_{\mathrm{tr}}<KD$,
+  costing $\mathcal{O}(N_{\mathrm{tr}}^2KD)$ time and
+  $\mathcal{O}(N_{\mathrm{tr}}KD)$ memory. Ranking costs
+  $\mathcal{O}(P^2d+P^2\log P)$ time and $\mathcal{O}(P^2)$ memory. That is
+  52\,MB for Historical-WI ($P=3{,}600$), but 341\,GB for the FormWR test
+  split ($P=291{,}891$), which therefore has to be ranked in blocks of
+  queries.
+\item \emph{Confidence analysis} (Appendix~A): all measures reuse the
+  ranked similarity rows, so they add only $\mathcal{O}(P^2)$ for the
+  per-query statistics of the z-score and $\mathcal{O}(P\log P)$ for the
+  isotonic fit.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\subsection{Supervised learned aggregation}
+% ---------------------------------------------------------------------
+
+\begin{algorithm}[t]
+\caption{Supervised training of a learned aggregator $A_\phi$ (Sec.~3.6.2, Sec.~4.2.3)}
+\label{alg:supervised}
+\begin{algorithmic}[1]
+\Require backbone $f_\theta$ (ResNet18, or the SSL ViT for Table~4.9); aggregator $A_\phi\in\{$GhostVLAD, SuperVLAD, X-VLAD, Gated VLAD$\}$;
+  ArcFace head $W\in\mathbb{R}^{d_{\mathrm{out}}\times C_w}$ over $C_w$ training writers
+\For{stage $\in\{1,2\}$} \Comment{1: mask-centred $32\times32$ patches; 2: full pages}
+  \For{each step}
+    \State sample $B/n_p$ writers and $n_p$ pages of each \Comment{$n_p=3$, $B=126$, Eq.~3.96}
+    \State $X_b\gets f_\theta(\text{patches of page } b)$;\ \ $e_b\gets A_\phi(X_b)$ \Comment{Algorithms~\ref{alg:gated},~\ref{alg:xvlad}}
+    \State $\mathcal{L}\gets\mathcal{L}_{\mathrm{ArcFace}}(e,y;m=0.2,s=64)+\lambda_{\mathrm{tri}}\,\mathcal{L}_{\mathrm{triplet}}^{\mathrm{batch\text{-}hard}}(e,y)$ \Comment{$\lambda_{\mathrm{tri}}=10$, Eq.~3.92}
+    \State update $\theta$ (lr $10^{-5}$ for a pretrained backbone) and $\phi,W$ in separate parameter groups
+  \EndFor
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Gated VLAD forward pass for one document (Eqs.~3.80--3.91)}
+\label{alg:gated}
+\begin{algorithmic}[1]
+\Require descriptors $X=\{x_i\}_{i=1}^N$; learnable centres $\{c_k\}_{k=1}^K$, $\log\alpha$, gate $(W_g,b_g)$ with one keep and $g$ discard modes; retention floor $\rho$
+\State $d_{ik}^2\gets\lVert x_i-c_k\rVert_2^2$;\ \ $\mathcal{N}_i\gets k$ nearest centres;\ \ $a_{ij}\gets\operatorname{softmax}_{j\in\mathcal{N}_i}(-\alpha d_{ij}^2)$ \Comment{Eq.~3.83}
+\State $p_i^{\mathrm{keep}}\gets\operatorname{softmax}(W_gx_i+b_g)_0$;\ \ $\mathrm{keep}_i\gets(1-\rho)+\rho\,p_i^{\mathrm{keep}}$ \Comment{$\rho=0.5$ original, $\rho=1$ corrected}
+\State $v_k\gets\sum_i a_{ik}\,\mathrm{keep}_i\,(x_i-c_k)$ \Comment{Eq.~3.90}
+\State intra-normalise each $v_k$; concatenate; signed square root; $\ell_2$-normalise
+\State \Return $v\in\mathbb{R}^{KD}$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{X-VLAD forward pass for one document (Eqs.~3.103--3.109)}
+\label{alg:xvlad}
+\begin{algorithmic}[1]
+\Require descriptors $X=\{x_i\}_{i=1}^M$; per head $n$: projection $P^{(n)}\in\mathbb{R}^{d\times D}$, selection layer with one keep and $g$ discard modes
+\For{$n=1,\dots,N$}
+  \State $z_i^{(n)}\gets P^{(n)}x_i$;\ \ $a_{i,\cdot}^{(n)}\gets\operatorname{softmax}(s_{i,0}^{(n)},\dots,s_{i,g}^{(n)})$ \Comment{Eqs.~3.104--3.106}
+  \State $v^{(n)}\gets\sum_i a_{i,0}^{(n)}z_i^{(n)}$ \Comment{only the keep mode is pooled}
+\EndFor
+\State $v\gets[v^{(1)\top},\dots,v^{(N)\top}]^\top$, $\ell_2$-normalised \Comment{per-head norm (Eq.~3.108) is the variant in Table~4.10}
+\State \Return $v\in\mathbb{R}^{Nd}$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Complexity.}
+\begin{itemize}
+\item \emph{Gated VLAD} costs $\mathcal{O}(NKD)$ for the distance matrix,
+  $\mathcal{O}(NK)$ for the top-$k$ selection, $\mathcal{O}(ND(1+g))$ for
+  the gate and $\mathcal{O}(NkD)$ for the scatter of residuals. It has
+  $KD+D(1+g)+1$ parameters and needs $\mathcal{O}(NK+NkD)$ activations
+  per document.
+\item \emph{X-VLAD} costs $\mathcal{O}(NMDd)$ for the projections and
+  $\mathcal{O}(NMd(1+g))$ for selection and pooling. It has about
+  $N(dD+d(1+g))$ parameters.
+\item \emph{GhostVLAD} costs $\mathcal{O}(M(K+G)D)$ for the soft
+  assignment and $\mathcal{O}(MKD)$ for the residuals.
+\end{itemize}
+All aggregators are linear in the number of descriptors, unlike the
+self-attention of the backbone.
+In Algorithm~\ref{alg:supervised}, the ArcFace head adds
+$\mathcal{O}(Bd_{\mathrm{out}}C_w)$ time per step and
+$\mathcal{O}(d_{\mathrm{out}}C_w)$ parameters, and the batch-hard triplet
+loss adds $\mathcal{O}(B^2d_{\mathrm{out}})$.
+On FormWR ($C_w=24{,}538$), the ArcFace head therefore has
+$100$\,M parameters for Gated VLAD ($d_{\mathrm{out}}=4096$) but only
+$6.3$\,M for X-VLAD $n=4$ ($d_{\mathrm{out}}=256$). The descriptor
+dimension thus also determines the cost of the classification head.
+
+% =====================================================================
+\section{Computational Cost}
+\label{sec:compute-cost}
+% =====================================================================
+
+All jobs ran on the NHR@FAU clusters \emph{Alex} and \emph{TinyGPU}
+(NVIDIA A100 with 40 or 80\,GB, and A40 with 48\,GB; 16 CPU cores per
+GPU). Each number comes from a single run on shared nodes, so timings
+carry a few percent of noise.
+The GPU memory columns use two different measures:
+``alloc.'' is the peak memory allocated by PyTorch, and ``proc.'' is the
+per-process peak reported by \texttt{nvidia-smi}, which also includes the
+allocator cache.
+
+\begin{table}[t]
+\centering
+\caption{Training cost of self-supervised pre-training on Historical-WI
+($B=128$ windows per GPU). The stride-128 runs take 920 steps per epoch on
+one GPU; the stride-32 runs take 6{,}838 steps per epoch on two GPUs.}
+\label{tab:cost-ssl}
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Run & Result in & Job & GPUs & s/step & Wall time & GPU mem.\ (alloc.) \\
+\midrule
+Baseline, stride 32, 20 ep.                    & Tab.~4.1 & 3865887      & $2\times$A100 & 0.55      & 22.4\,h & 24.8\,GiB \\
+SIGReg $\lambda{=}10^{-4}$, stride 32, 20 ep.  & Tab.~4.5 & 4658909/10   & $2\times$A100 & 0.90--0.93 & 36.2\,h & 38.8\,GiB \\
+SIGReg $\lambda{=}3{\times}10^{-4}$, stride 128, 100 ep. & Tab.~4.4 & 4624529 & $1\times$A100 & 0.90 & 23.3\,h & 35.7\,GiB \\
+Crop-level consistency, 100 ep.                & Tab.~4.6 & 1708827      & $1\times$A100 & 0.55      & 14.4\,h & 34.7\,GiB \\
+Local patch-level consistency, 100 ep.         & Tab.~4.6 & 1711963      & $1\times$A100 & 0.55      & 14.3\,h & 34.7\,GiB \\
+Mixed Cluster-VICReg, 100 ep.                  & Tab.~4.7 & 3865258      & $1\times$A100 & 0.57      & 15.1\,h & 34.7\,GiB \\
+Fully cluster-wise VICReg, 100 ep.             & Tab.~4.7 & 3868701      & $1\times$A100 & 0.59      & 15.6\,h & 34.7\,GiB \\
+Hybrid Cluster-VICReg, 100 ep.                 & Tab.~4.7 & 3878600      & $1\times$A100 & 0.61      & 15.5\,h & 34.7\,GiB \\
+Learnable cluster weighting, 100 ep.           & Tab.~4.7 & 3920768      & $1\times$A100 & 0.59      & 15.5\,h & 34.7\,GiB \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+All runs in Table~\ref{tab:cost-ssl} process the same number of windows
+per GPU and step.
+The VICReg variants run at $0.55$--$0.61$\,s per step, i.e.\ at most
+11\,\% slower than the stride-32 baseline. SIGReg runs at $0.90$\,s, which
+is $1.65\times$ slower, and needs $1.57\times$ the GPU memory
+($24.8\to38.8$\,GiB at stride 32).
+This matches the complexity analysis: SIGReg needs the extra unmasked
+student pass, and the statistic itself is cheap.
+Cluster-wise and hybrid statistics cost only a few percent of step time.
+Their effect on retrieval (Table~4.7) is therefore not a matter of
+compute budget.
+Host RAM peaked at 19--43\,GB.
+
+\begin{table}[t]
+\centering
+\caption{Training cost of supervised aggregation. FormWR Stage~1 and the
+Historical-WI ResNet18 Stage~1 use $32\times32$ patches; Stage~2 uses full
+pages. FormWR epoch times include the validation retrieval on 6{,}928 pages
+after every epoch.}
+\label{tab:cost-sup}
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Run & Result in & Job & GPU & Wall time & GPU mem.\ (proc.) \\
+\midrule
+Gated VLAD + ViT, joint fine-tuning, Historical-WI & Tab.~4.9  & 4088534 & A100 & 3.0\,h  & 4.8\,GiB \\
+\quad same, 60 epochs                              & Sec.~4.3.5 & 4098046 & A100 & 5.0\,h  & 10.0\,GiB \\
+X-VLAD $n{=}4$ head, frozen ViT, 200 ep.            & Tab.~4.10 & 4659308 & A40  & 1.2\,h  & 5.9\,GiB \\
+ResNet18 + X-VLAD $n{=}4$, Historical-WI, Stage 1, 200 ep. & Tab.~4.8 & 4499431 & A100 & 4.3\,h & 19.3\,GiB \\
+ResNet18 + X-VLAD $n{=}4$, Historical-WI, Stage 2, 20 ep.  & Tab.~4.8 & 4502746 & A100 & 2.9\,h & 32.7\,GiB \\
+\midrule
+FormWR X-VLAD $n{=}4$, Stage 1, 100 ep.            & Tab.~4.14 & 4288555/56 & A100 & 30.3\,h & 28.9\,GiB \\
+FormWR X-VLAD $n{=}4$, Stage 2                     & Tab.~4.14 & 4307835    & A100 & 10.3\,h & 33.0\,GiB \\
+FormWR Gated VLAD, Stage 1, 100 ep.                & Tab.~4.14 & 4220972    & A100 & 22.3\,h & 31.0\,GiB \\
+FormWR Gated VLAD ($\rho{=}1.0$), Stage 2          & Tab.~4.14 & 4652849    & A100 & 16.0\,h & 38.8\,GiB \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+On FormWR (88{,}286 training pages, 1{,}378 steps per epoch),
+Stage~1 of Gated VLAD takes 13.4\,min per epoch.
+At Stage~2, the Gated VLAD ($\rho=1.0$) run takes 55\,\% more wall time
+than the X-VLAD $n=4$ run and 18\,\% more GPU memory. This is consistent
+with its $\mathcal{O}(NKD)$ distance computation and its 16 times larger
+output dimension, which also enlarges the ArcFace head.
+The original $\rho=0.5$ Stage~2 run is omitted from the table: one of its
+jobs ran into the 24-hour limit, so its wall time does not reflect the
+method.
+
+\begin{table}[t]
+\centering
+\caption{Inference cost on the Historical-WI test set (3{,}600 pages), using
+the final stride-32 checkpoint of Table~4.1 under the reference protocol, on
+one A40 with batches of 500 windows. Per-page time is the stage's total time
+divided by 3{,}600. Encoding runs single-threaded on the CPU and includes
+reading the page's descriptors from disk. The stride-56 column is the
+evaluation reported in Table~4.1; the stride-224 column uses the same
+checkpoint.}
+\label{tab:cost-infer}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & stride 224 (4751994) & stride 56 (4712271) \\
+\midrule
+Windows (per page)                          & 109{,}980 (30.6) & 1{,}601{,}299 (444.8) \\
+Window grid + ink filter (CPU, 16 threads)  & 0.05\,s & 0.07\,s \\
+ViT feature extraction (GPU)                & 0.06\,s & 0.66\,s \\
+FG VLAD encoding (CPU)                      & 0.28\,s & 3.90\,s \\
+Soft Top-$k$ VLAD encoding (CPU)            & 0.35\,s & 5.45\,s \\
+\midrule
+Total per page, FG VLAD path                & 0.39\,s & 4.63\,s \\
+Whole job (train + test, all aggregations, evaluation) & 1.2\,h & 10.8\,h \\
+GPU memory (proc.)                          & 2.9\,GiB & 2.9\,GiB \\
+Host RAM (MaxRSS)                           & 46\,GB & 113\,GB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Moving from stride 224 to stride 56 multiplies the number of windows by
+$14.6$. Feature extraction grows by $11.6\times$ and VLAD encoding by
+$14\times$, consistent with the $\mathcal{O}(W)$ and $\mathcal{O}(T)$
+terms above.
+At stride 56, feature extraction accounts for only 14\,\% of the
+per-page time; the single-threaded CPU encoding is the bottleneck.
+GPU memory never limits inference, but host RAM does. The $k$-means
+sample and the dense assignment matrices reach 113\,GB, so the stride-56
+jobs request two GPUs solely to obtain enough RAM, and only one GPU is
+used.
+
+Two further runs give amortised per-page costs, i.e.\ whole-job wall time
+divided by the number of processed pages:
+\begin{itemize}
+\item The BullingerDB transfer of Table~4.11 (job 4750263, stride 224,
+  20{,}898 pages) takes 13.6\,h, or 2.3\,s per page, with 2.9\,GiB of GPU
+  memory and 113\,GB of RAM. BullingerDB pages carry about 5{,}700
+  foreground descriptors each, and the job encodes every page both
+  uncapped and capped at 2{,}000 descriptors (Table~4.12).
+\item The Gated VLAD evaluation of Table~4.9 (job 4097261, stride 56,
+  4{,}782 pages, one A100) takes 1.9\,h, or 1.4\,s per page, with
+  3.3\,GiB of GPU memory.
+\end{itemize}

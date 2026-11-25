@@ -1,0 +1,282 @@
+% Figure blocks for the thesis. Copy each block to the section named in its comment.
+% Assumes \graphicspath{{figures/thesis/}} (or adjust the paths).
+
+% --- Sec. 3.1 Baseline Writer Retrieval Framework (after Eq. 3.3) -----------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_pipeline.pdf}
+  \caption{Retrieval pipeline. A page is tiled into $224\times224$ windows with stride $S$; each
+  window yields $14\times14$ patch tokens from the self-supervised ViT-S/16, of which only foreground
+  tokens (at least $t_{fg}=10$ ink pixels, shaded) are kept. The foreground descriptors are encoded
+  against an offline k-means codebook into a $K\cdot384$-dimensional VLAD vector, PCA-whitened to
+  384 dimensions and ranked by cosine similarity. The descriptor-space panel is schematic; the page,
+  window and ranking are real Historical-WI test data (query writer 366).}
+  \label{fig:pipeline}
+\end{figure}
+
+% --- Sec. 4.2 Datasets and Experimental Protocols ------------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_datasets.pdf}
+  \caption{Example pages from the three benchmarks (top) and enlargements of the boxed regions
+  (bottom). Historical-WI and BullingerDB are binarized historical letters with dense handwriting;
+  FormWR pages are colour scans of printed forms in which handwriting covers only a small part of
+  the page.}
+  \label{fig:datasets}
+\end{figure}
+
+% --- Sec. 4.2.2 BullingerDB ---------------------------------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_bullinger_dist.pdf}
+  \caption{Pages per writer in the official BullingerDB split compared with the Historical-WI
+  training set. (a) Rank-ordered page counts (log scale). (b) Lorenz curves. In the BullingerDB
+  training split 100 of 164 writers contribute a single page while the largest writer contributes
+  1,131; Historical-WI contains exactly three pages per writer. The VLAD codebook and PCA used for
+  BullingerDB are fitted on this skewed training split.}
+  \label{fig:bullinger_dist}
+\end{figure}
+
+% --- Sec. 4.3.1 Effect of inference stride (next to Table 4.2) -----------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_stride.pdf}
+  \caption{Effect of the inference stride $S$ on Historical-WI (mAP after PCA$_{384}$). (a) Stride-128
+  baseline, standard evaluation. (b) Paper-aligned stride-32 model under the reference protocol; the
+  dashed line shows the values reported by Raven et al.~\cite{Rav+24}. Denser inference helps every
+  aggregator; the gain of our reproduction ($+0.83$ for FG VLAD) is smaller than the reported $+1.5$.}
+  \label{fig:stride}
+\end{figure}
+
+% --- Sec. 4.3.1 PCA whitening paragraph ---------------------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.78\textwidth]{fig_whitening.pdf}
+  \caption{Effect of PCA whitening on the stride-128 baseline at inference stride 56. Whitening
+  improves every foreground aggregation and both sum-pooled descriptors, but reduces mAP when VLAD
+  is applied to CLS tokens, which are already global window summaries.}
+  \label{fig:whitening}
+\end{figure}
+
+% --- Sec. 4.3.2 SIGReg Results ------------------------------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_sigreg.pdf}
+  \caption{SIGReg on raw foreground patch tokens. (a) Regularization-strength sweep with stride-128
+  training and inference stride 224 (single evaluation per $\lambda$); dashed lines and bands show
+  the baseline mean $\pm$ one standard deviation over five codebook fits. (b) Paper-aligned stride-32
+  training under the reference protocol, mean $\pm$ standard deviation over four evaluations
+  (Table~4.5).}
+  \label{fig:sigreg}
+\end{figure}
+
+% --- Sec. 4.3.4 Cluster-Aware VICReg -------------------------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.78\textwidth]{fig_clustervicreg.pdf}
+  \caption{Cluster-VICReg variants on Historical-WI (mAP after PCA whitening). Numbers give the
+  change in FG VLAD mAP relative to the baseline (dashed line).}
+  \label{fig:clustervicreg}
+\end{figure}
+
+% --- Sec. 4.5.2 Gated VLAD and Gate Diagnostics --------------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_formwr.pdf}
+  \caption{Learned aggregation on FormWR. (a) Validation mAP after patch-level Stage~1 and full-page
+  Stage~2 training (Table~4.14). (b) Gate diagnostics for Gated VLAD with retention floor
+  $\rho=0.5$ on a 300-page subset: although handwriting descriptors receive a much higher keep
+  probability than background descriptors, background descriptors outnumber them 19:1 and still
+  carry 92.6\% of the effective aggregation weight.}
+  \label{fig:formwr}
+\end{figure}
+
+% =============================================================================================
+% Chapter 3 method schematics (generated by make_thesis_figures.py; no measured numbers)
+% =============================================================================================
+
+% --- Sec. 3.2 Objective Alignment Problem (end of section) ------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_objectives.pdf}
+  \caption{Where the label-free auxiliary objectives of Sections~3.3--3.5 attach to the
+  representation path. All objectives act only during self-supervised training; at inference the
+  foreground tokens are aggregated by VLAD. From left to right, the objectives move closer to the
+  representation that VLAD finally aggregates: the projection-head outputs, the raw foreground
+  tokens, matched token pairs, and the cluster-level residuals. Crop-level consistency acts on the
+  mean foreground descriptor $z^{(c)}$, which is not part of the VLAD path.}
+  \label{fig:objectives}
+\end{figure}
+
+% --- Sec. 3.5.4 Hybrid Cluster-VICReg (next to Table 3.1) -------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_clustervicreg_stats.pdf}
+  \caption{Pooling of the VICReg terms in the three Cluster-VICReg formulations (cf.\
+  Table~3.1). Each grid shows the batch entries $(b,k)$; filled cells are active in both crops
+  ($m_{b,k}=1$, Eq.~3.25), and cells of the same colour enter the same statistic. The mixed
+  formulation pools all active entries, the fully cluster-wise formulation pools each cluster
+  separately, so that every $384\times384$ covariance is estimated from only $N_k\le B$ rows, and
+  the hybrid formulation keeps cluster-wise invariance but pools variance and covariance globally.
+  The activity pattern is illustrative.}
+  \label{fig:clustervicreg_stats}
+\end{figure}
+
+% --- Sec. 3.6.1 Soft Top-k VLAD (after Eq. 3.72) ----------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_softtopk.pdf}
+  \caption{Hard and Soft Top-$k$ assignment in a two-dimensional toy example; crosses are codebook
+  centres and shaded regions their Voronoi cells. (a) Hard VLAD sends each descriptor's residual to
+  its nearest centre only (Eq.~3.68), so a small shift from $x_t$ to $x_t'$ across a cell boundary
+  moves the whole contribution to a different VLAD block. (b) Soft Top-$k$ VLAD distributes the
+  residuals over the $k$ nearest centres with weights $w_{tj}$ from Eq.~3.72 (arrow width), so the
+  encoding changes smoothly. The example uses $k=3$ and a value of $\alpha$ suited to the 2-D scale;
+  the experiments use $k=5$ and $\alpha=10$ on 384-dimensional descriptors.}
+  \label{fig:softtopk}
+\end{figure}
+
+% --- Sec. 3.6.2 Gated VLAD (after "Gated residual accumulation", Eq. 3.90) --------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_gatedvlad.pdf}
+  \caption{Gated VLAD. (a) Each descriptor $x_i$ is processed along two branches: the assignment
+  branch decides \emph{where} it contributes, through soft top-$k$ weights $a_{ik}$ to learnable
+  centres with learnable sharpness $\alpha$ (Eqs.~3.82--3.84); the gate branch decides \emph{how
+  strongly} it contributes, through $\mathrm{keep}_i$ (Eqs.~3.85--3.87). Both multiply the residual
+  $x_i-c_k$ (Eq.~3.90) before normalisation. (b) The retention floor: with $\rho=0.5$ every
+  descriptor keeps at least half of its weight, whatever the gate predicts; with $\rho=1$ the gate
+  can suppress a descriptor completely.}
+  \label{fig:gatedvlad}
+\end{figure}
+
+% --- Sec. 3.3 SIGReg Regularization (after Eq. 3.5) -------------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_sigreg_projection.pdf}
+  \caption{The quantity SIGReg regularizes, measured on real foreground tokens: 24{,}000 layer-normalised
+  Historical-WI test tokens (stride-224 features) per model, projected onto 256 shared random unit
+  directions $u$ (Eq.~3.4). (a) One representative direction: without SIGReg the projection is shifted
+  and narrower than $\mathcal{N}(0,1)$. (b) Kolmogorov--Smirnov distance to $\mathcal{N}(0,1)$ for all
+  256 directions (bar: median). SIGReg makes the token distribution markedly more Gaussian, and more so
+  for larger $\lambda$, but retrieval does not follow: the most Gaussian model ($\lambda=10^{-3}$) has the
+  lowest mAP. All three mAP values are single evaluations from the same stride-128 $\lambda$ sweep
+  (FG VLAD, Sec.~4.3.2), not the five-evaluation means of Table~4.4. Tokens are layer-normalised without
+  affine parameters before projection, as in the SIGReg loss during training.}
+  \label{fig:sigreg_projection}
+\end{figure}
+
+% --- Sec. 3.6.2 Gated VLAD (paragraph "Supervised writer-retrieval objective") ----------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_supervised_pipeline.pdf}
+  \caption{Supervised two-stage training of the learned aggregators. Each batch of $B=126$ pages contains three
+  pages from each of 42 writers. Stage~1 trains on $32\times32$ patches sampled from the handwriting mask;
+  Stage~2 starts from the Stage~1 weights and fine-tunes on full pages tiled into $32\times32$ windows.
+  The page embedding is trained with ArcFace and a batch-hard triplet loss weighted by $\lambda_{\mathrm{tri}}=10$ (Eq.~3.92).}
+  \label{fig:supervised_pipeline}
+\end{figure}
+
+% --- Sec. 3.6.4 X-VLAD (before "Taken together, ...") ----------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_aggregators.pdf}
+  \caption{Where the contribution of a single descriptor $x_i$ goes in each aggregator (illustrative
+  weights). Hard VLAD sends it to one block and Soft Top-$k$ VLAD spreads it over $k$ blocks; both use
+  fixed $k$-means centres. GhostVLAD lets ghost clusters absorb part of it, X-VLAD splits it per head
+  into a pooled keep share and a discarded share, and Gated VLAD scales its Soft Top-$k$ assignment by
+  $\mathrm{keep}_i$ (here $0.6$, inside the range $[0.5,1]$ allowed by $\rho=0.5$, i.e.\ the Soft Top-$k$ shares $\times\,0.6$) and suppresses the rest.
+  All except X-VLAD aggregate residuals $x_i-c_k$; X-VLAD pools the projections $P^{(n)}x_i$.}
+  \label{fig:aggregators}
+\end{figure}
+
+% --- Sec. 3.6.4 X-VLAD (after Eq. 3.109, before "This architecture differs substantially") ---------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_xvlad.pdf}
+  \caption{X-VLAD. Each of the $N$ heads projects the descriptor into its own $d$-dimensional subspace
+  (Eq.~3.104) and splits it into one keep and $g$ discard modes (Eqs.~3.105--3.106). Only the keep share
+  $a^{(n)}_{i,0}$ of the projection is pooled (Eq.~3.107); the discard modes leave the representation.
+  The $\ell_2$-normalised head outputs are concatenated (Eqs.~3.108--3.109). Unlike Gated VLAD
+  (Figure~3.5), there are no centres $c_k$ and no residuals.}
+  \label{fig:xvlad}
+\end{figure}
+
+% --- Sec. 3.4.2 Local patch-level consistency (after Eq. 3.13) --------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_local_mnn.pdf}
+  \caption{Mutual nearest-neighbour matching between the two global crops of one training window
+  (Eqs.~3.12--3.13), computed with the stride-128 control model trained with batch size 128 and
+  without an auxiliary loss (Section~4.3.1). Shaded cells are foreground patches. Grey
+  lines are mutual nearest neighbours; orange lines are the pairs that enter the loss, which keeps at most
+  the 32 most similar mutual pairs per crop pair. Averaged over 1{,}024 training windows, about 93
+  foreground patches per crop yield 50 mutual pairs, of which 26 are used.}
+  \label{fig:local_mnn}
+\end{figure}
+
+% --- Sec. 3.5.5 Learnable cluster weighting (after Eq. 3.63, before "Overall, the learnable ...") ---
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_cluster_weights.pdf}
+  \caption{Learned cluster weights of the hybrid Cluster-VICReg run with learnable weighting
+  ($\beta=0.5$, $T_w=1$, $\lambda_w=0.01$). (a) During training the learned softmax concentrates on a
+  single cluster: from about epoch 35 the largest weight sits at the bound $0.5+0.5/M$ of Eq.~3.56, while
+  all other clusters keep only the uniform share $(1-\beta)\bar w_k$. (b) Per valid cluster, mean
+  invariance loss and applied weight of the final model, measured on 40 fresh training batches. The
+  selected cluster has one of the lowest invariance losses, i.e.\ it is among the easiest clusters to
+  align across the two crops. Only 25 of the $K=100$ online clusters are ever valid.}
+  \label{fig:cluster_weights}
+\end{figure}
+
+% --- Sec. 4.6.1 Dataset-dependent aggregator behaviour (next to Table 4.17) --------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_learned_whitening.pdf}
+  \caption{Effect of PCA whitening on the Stage~2 learned aggregators (Table~4.17). (a) On Historical-WI
+  with the ResNet18 backbone, whitening improves all four aggregators. (b) On FormWR, it lowers all four,
+  and the ranking of the raw descriptors is not preserved. Absolute values are not comparable across the
+  two panels.}
+  \label{fig:learned_whitening}
+\end{figure}
+
+% --- Sec. 4.5.2 Gated VLAD and gate diagnostics (after Table 4.16) ------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_gate_heatmap.pdf}
+  \caption{Gate behaviour on one FormWR validation page, one cell per descriptor. (a) Page with the
+  handwriting mask. (b) Keep probability $p^{\mathrm{keep}}_i$ of the Stage~2 model with $\rho=0.5$:
+  the gate separates handwriting from background, but also assigns a high keep probability to one fixed position of every $32\times32$ window (third row,
+  third column of its $4\times4$ descriptors), independently of the content, which produces the regular dot pattern. (c) The applied weight
+  $\mathrm{keep}_i=(1-\rho)+\rho\,p^{\mathrm{keep}}_i$ of the same model: the retention floor lifts every
+  background descriptor to at least $0.5$. (d) The model trained with $\rho=1$, for which
+  $\mathrm{keep}_i=p^{\mathrm{keep}}_i$ and background descriptors are suppressed almost completely.
+  Values below the panels are the mean over handwriting (HW) and background (BG) descriptors of this page.}
+  \label{fig:gate_heatmap}
+\end{figure}
+
+% --- Sec. 4.3.2 Paper-aligned SIGReg evaluation (where the divergence of 3e-4 is mentioned) -------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_sigreg_divergence.pdf}
+  \caption{First three epochs of stride-32 training with raw-foreground SIGReg (6,838 steps per epoch,
+  moving average over 150 steps). (a) iBOT loss; all runs show a transient increase at the start of the
+  second epoch. With $\lambda_{\mathrm{sig}}=3\times10^{-4}$ the loss does not recover but rises back to its
+  initial value, and training stops with a NaN loss after 1.5 epochs. (b) The unweighted SIGReg
+  statistic, which grows by an order of magnitude in the same run before the failure. The two weaker
+  settings train as stably as the baseline.}
+  \label{fig:sigreg_divergence}
+\end{figure}
+
+% --- Sec. 4.3.1 Paper-aligned reproduction (after Table 4.1) ----------------------------------------
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_retrieval_examples.pdf}
+  \caption{Top-5 retrieval results on the Historical-WI test set for the final paper-aligned model
+  (stride-32 training, reference protocol, $S=56$, Soft Top-$k$ VLAD, PCA-whitened to 384 dimensions).
+  Each test writer has four other pages in the gallery. (a) All four are ranked first. (b) The first two
+  are correct, the remaining two are ranked below different writers. (c) The query is closer to pages of
+  other writers with a similar dense script than to any of its own pages. Queries were drawn at random
+  from the respective outcome group.}
+  \label{fig:retrieval_examples}
+\end{figure}

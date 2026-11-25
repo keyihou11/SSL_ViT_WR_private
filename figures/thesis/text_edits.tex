@@ -1,0 +1,171 @@
+% =============================================================================================
+% Text edits that go with the new figures (figures.tex). Each block says WHERE (section +
+% an anchor sentence from the current draft) and WHAT (insert after / replace).
+% Numbers marked [NEW] are not yet in the draft; everything else is already in the tables.
+% =============================================================================================
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 3.1  --  INSERT after Eq. (3.3)
+%   anchor: "Foreground Patch Tokens → VLAD → PCA384 → Cosine Retrieval. (3.3)"
+% ---------------------------------------------------------------------------------------------
+Figure~\ref{fig:pipeline} illustrates the complete pipeline on a Historical-WI test page. The page
+is tiled into $224\times224$ windows with stride $S$, and every window is passed through the ViT
+independently. Of the $14\times14$ patch tokens of a window, only those whose $16\times16$ patch
+contains at least $t_{fg}=10$ ink pixels are retained as foreground descriptors; in the example
+window, 158 of the 196 tokens satisfy this criterion. The foreground descriptors of all windows of
+a page are then pooled into a single VLAD vector with respect to an offline k-means codebook,
+PCA-whitened, and compared by cosine similarity. The stride $S$ therefore controls how many
+overlapping observations of the same handwriting enter the aggregation, and is analysed separately
+in Section~4.3.1.
+
+% ALSO CHECK in Sec. 3.1: "a coarser training configuration that is effectively equivalent to using
+% non-overlapping windows, i.e. a stride of 224". Sec. 4.3.1 describes this model as trained with
+% stride 128 (windows of 256, stride 128), which is half-overlapping, not non-overlapping. The two
+% sections should state the same value.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.2  --  INSERT at the end of the section introduction
+%   anchor: "Exact training and inference configurations are reported together with the
+%            corresponding experiments where necessary."
+% ---------------------------------------------------------------------------------------------
+Figure~\ref{fig:datasets} shows a representative page from each dataset. Historical-WI and
+BullingerDB consist of binarized historical letters in which handwriting covers most of the
+writing area. FormWR, in contrast, consists of colour scans of printed forms: the handwriting is
+restricted to a few filled-in fields, while most of the page is occupied by printed text, ruling
+lines and empty paper. This difference in document composition becomes important for the learned
+aggregation experiments in Section~4.5.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.2.2  --  REPLACE the sentence
+%   "All pages are binarized using Sauvola thresholding before feature extraction."
+% ---------------------------------------------------------------------------------------------
+The released BullingerDB images are already binarized; according to the dataset description, the
+binarization was performed with the Gatos method. An additional Sauvola pass leaves the binary
+images unchanged and therefore does not constitute a second binarization step.
+% (Verified: the released images contain exactly two grey values, and SAUVOLA, GATOS, OTSU, NICK
+% and WOLF from doxapy all return pixel-identical output on them.)
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.2.2  --  INSERT after the paragraph above (before "The main experiments transfer ...")
+% ---------------------------------------------------------------------------------------------
+The distribution of pages over writers differs strongly from Historical-WI, as shown in
+Figure~\ref{fig:bullinger_dist}. In the training split, 100 of the 164 writers contribute a single
+page, the median is one page per writer, and the largest writer contributes 1,131 pages; the
+resulting Gini coefficient is 0.93. The test split is less extreme but still skewed (median six
+pages, maximum 2,986, Gini 0.76). Historical-WI, in contrast, contains exactly three pages per
+writer. This has two consequences for the experiments. First, the unsupervised VLAD codebook and
+PCA transformation, which are fitted on the BullingerDB training split, are dominated by the
+handwriting of a few writers. Second, a supervised aggregator trained on this split would face 164
+classes, most of which contain a single example. For this reason, supervised training is not
+performed on BullingerDB; supervised aggregators are only transferred from Historical-WI
+(Section~4.4.3).
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.3.1, paragraph "Effect of inference stride."  --  REPLACE the paragraph that begins
+%   "Reducing the inference stride from 224 to 56 improves all evaluated representations."
+% ---------------------------------------------------------------------------------------------
+Reducing the inference stride from 224 to 56 improves all evaluated representations
+(Figure~\ref{fig:stride}a). For foreground VLAD, mAP increases from 77.13\% to 78.79\%, while Soft
+Top-$k$ VLAD improves from 77.47\% to 79.98\%. Among the two VLAD-based aggregators, Soft Top-$k$
+VLAD benefits more strongly from denser inference, gaining 2.51 percentage points compared with
+1.66 points for hard VLAD.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.3.1  --  INSERT a new paragraph after the "Effect of inference stride" discussion
+%   (after "...also benefit from denser sampling.")             [NEW numbers]
+% ---------------------------------------------------------------------------------------------
+\paragraph{Stride analysis of the paper-aligned model.}
+The same comparison was repeated for the paper-aligned stride-32 model under the reference
+protocol (Figure~\ref{fig:stride}b). At inference stride 224, foreground VLAD reaches 79.18\% mAP
+and 90.31\% Top-1 accuracy, compared with 81.1\% and 90.5\% reported by Raven et al.\ for the same
+setting. At stride 56, the corresponding values are 80.01\% and 82.6\%. The difference to the
+reference therefore amounts to 1.9 percentage points at stride 224 and increases to 2.6 points at
+stride 56. Most of the difference is thus already present with non-overlapping windows and is
+attributed to the trained representation rather than to dense inference; the most likely cause is
+the reduced peak learning rate (0.002 instead of 0.005), together with training details that are not
+specified in the original paper, such as the batch size. The remaining 0.7 points arise because
+denser inference improves our model by only 0.83 points, compared with 1.5 points in the reference.
+One possible factor is that the reference protocol fits the codebook and PCA on stride-224 training
+descriptors but applies them to stride-56 test descriptors; the standard pipeline, which fits PCA at
+the evaluation stride, reaches 80.46\% for the same checkpoint at stride 56. Since all subsequent
+comparisons use our own reproduction as the baseline, this difference does not affect the relative
+conclusions.
+
+% Optional: add a row to Table 4.1 for the reference protocol at stride 224:
+%   FG VLAD 79.18 / 90.31,  Soft Top-k VLAD 79.63 / 90.22.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.3.1  --  REPLACE the paragraph that begins
+%   "The effect of PCA whitening also depends strongly on the representation being aggregated."
+% ---------------------------------------------------------------------------------------------
+The effect of PCA whitening also depends strongly on the representation being aggregated
+(Figure~\ref{fig:whitening}). For the stride-56 baseline, whitening improves foreground VLAD from
+73.00\% to 78.79\% mAP and Soft Top-$k$ VLAD from 72.07\% to 79.98\%, and it improves both
+sum-pooled descriptors by more than nine percentage points. Only the two VLAD variants applied to
+CLS tokens show the opposite behaviour: CLS VLAD decreases from 65.94\% before PCA to 55.43\% after
+PCA, and its soft-assignment counterpart from 62.80\% to 54.31\%.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.3.2  --  INSERT after "...the regularization strength was varied between 10^-3 and 3x10^-5."
+% ---------------------------------------------------------------------------------------------
+The results of the sweep are shown in Figure~\ref{fig:sigreg}a. For $\lambda \le 3\times10^{-4}$,
+both aggregators lie above the baseline band, which shows the variation caused by codebook fitting.
+The best value is reached at $\lambda = 3\times10^{-4}$, and performance drops below the baseline at
+$\lambda = 10^{-3}$.
+
+% Sec. 4.3.2, paper-aligned paragraph  --  after "...from 80.86 ± 0.09% to 81.20 ± 0.11%." add:
+Figure~\ref{fig:sigreg}b shows that the intervals of the regularized models do not overlap with
+those of the baseline for either aggregator, although all three remain below the 82.6\% reported
+for the reference method.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.3.4  --  REPLACE the opening of the final summary paragraph
+%   "Overall, none of the evaluated Cluster-VICReg variants improves over the baseline on
+%    Historical-WI."
+% ---------------------------------------------------------------------------------------------
+Overall, none of the evaluated Cluster-VICReg variants improves over the baseline on
+Historical-WI (Figure~\ref{fig:clustervicreg}). The losses range from 6.8 percentage points for the
+mixed formulation to 23.7 points for the fully cluster-wise formulation, both measured with
+foreground VLAD.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.5.1  --  INSERT after "This ordering exactly matches the ranking reported in the reference."
+% ---------------------------------------------------------------------------------------------
+Figure~\ref{fig:formwr}a summarizes the change from Stage~1 to Stage~2 for all aggregators. Every
+published aggregator, and Gated VLAD with $\rho=1.0$, improves through full-page fine-tuning, while
+Gated VLAD with the original retention floor $\rho=0.5$ is the only configuration whose mAP decreases.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.5.2  --  INSERT after the sentence ending "...despite their substantially lower learned
+%   keep probability."
+% ---------------------------------------------------------------------------------------------
+Figure~\ref{fig:formwr}b makes this effect explicit. Handwriting descriptors make up only 5.0\% of
+all descriptors. Although their mean keep probability is six times higher than that of background
+descriptors (0.70 versus 0.12), their share of the effective aggregation weight rises only to 7.4\%.
+With the retention floor, the effective weight of a background descriptor cannot fall below 0.5, so
+a strong per-descriptor separation translates into only a small change in the composition of the
+aggregated representation.
+
+
+% ---------------------------------------------------------------------------------------------
+% Sec. 4.4.3 (optional)  --  INSERT before the final paragraph
+%   anchor: "This experiment indicates that the supervised learned aggregator transfers less
+%            effectively ..."
+% ---------------------------------------------------------------------------------------------
+One factor that may contribute is the difference in descriptor statistics between the two
+collections. The aggregator was trained on Historical-WI, with three pages per writer and dense
+handwriting, whereas BullingerDB has a strongly skewed writer distribution
+(Figure~\ref{fig:bullinger_dist}) and substantially sparser ink: only about 10\% of the
+$224\times224$ grid tokens are foreground, compared with about 42\% on Historical-WI.
+% (Foreground token rate at t_fg=10, measured earlier: ICDAR17 0.418, BullingerDB 0.098.)
