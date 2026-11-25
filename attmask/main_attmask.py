@@ -15,6 +15,8 @@ import datetime
 import time
 import math
 import json
+from lejepa.univariate import EppsPulley
+from lejepa.multivariate import SlicingUnivariateTest
 import petname
 
 import numpy as np
@@ -98,7 +100,23 @@ def get_args_parser():
         loss over [CLS] tokens (Default: 1.0)""")
     parser.add_argument('--lambda2', default=1.0, type=float, help="""loss weight for beit 
         loss over masked patch tokens (Default: 1.0)""")
-        
+    parser.add_argument('--use_sigreg', default=False, type=utils.bool_flag,
+        help='Whether to add LeJEPA/SIGReg regularization to AttMask training.')
+    parser.add_argument('--sigreg_lambda', default=0.01, type=float,
+        help='Weight for SIGReg loss.')
+    parser.add_argument('--sigreg_num_slices', default=256, type=int,
+        help='Number of random projections/slices for SIGReg.')
+    parser.add_argument('--sigreg_num_points', default=17, type=int,
+        help='Number of Epps-Pulley test points for SIGReg.')
+    parser.add_argument('--sigreg_target', default='cls', type=str,
+        choices=['cls', 'patch', 'both'],
+        help='Which student output to regularize with SIGReg: cls, patch, or both.')
+    parser.add_argument('--sigreg_fg_pixels', default=1, type=int,
+        help='Minimum foreground pixels for raw foreground patch-token SIGReg.')
+    parser.add_argument('--sigreg_max_tokens', default=4096, type=int,
+        help='Maximum number of raw foreground patch tokens used by SIGReg per batch. '
+             'Use <=0 to keep all tokens.')
+
     # Temperature teacher parameters
     parser.add_argument('--warmup_teacher_temp', default=0.04, type=float,
         help="""Initial value for the teacher temperature: 0.04 works well in most cases.
@@ -596,9 +614,16 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loade
     metric_logger = utils.MetricLogger(delimiter="  ")
     header = 'Epoch: [{}/{}]'.format(epoch, args.epochs)
     real_labels, pred_labels = [], []
-    
-    
-    
+    sigreg_loss_fn = None
+    if args.use_sigreg:
+        sigreg_loss_fn = SlicingUnivariateTest(
+            univariate_test=EppsPulley(n_points=args.sigreg_num_points),
+            num_slices=args.sigreg_num_slices,
+            reduction="mean",
+        ).cuda()
+
+
+
     # ps = student.module.backbone.patch_embed.patch_size
     # avg2d = torch.nn.AvgPool2d(ps, ps)
     # n_fg = 1
@@ -664,6 +689,71 @@ def train_one_epoch(student, teacher, teacher_without_ddp, ibot_loss, data_loade
 
             all_loss = ibot_loss(student_output, teacher_output, student_local_cls, masks, epoch)
             loss = all_loss.pop('loss')
+            if args.use_sigreg:
+                sigreg_terms = []
+
+                if args.sigreg_target in ['cls', 'both']:
+                    # student_cls: [B * global_views, 1, D]
+                    z_cls = student_output[0].reshape(-1, student_output[0].shape[-1])
+
+                    with torch.cuda.amp.autocast(enabled=False):
+                        z_cls = F.layer_norm(z_cls.float(), (z_cls.shape[-1],))
+                        loss_sigreg_cls = sigreg_loss_fn(z_cls)
+                    sigreg_terms.append(loss_sigreg_cls)
+                    all_loss["sigreg_cls"] = loss_sigreg_cls.detach()
+
+                if args.sigreg_target in ['patch', 'both']:
+                    old_masked_im_modeling = student.module.backbone.masked_im_modeling
+                    student.module.backbone.masked_im_modeling = False
+                    student_backbone_tokens, _ = student(
+                        images[:args.global_crops_number],
+                        return_backbone_feat=True,
+                    )
+                    student.module.backbone.masked_im_modeling = old_masked_im_modeling
+
+                    # Raw ViT patch tokens are the descriptors used later by fg_VLAD.
+                    z_patch = student_backbone_tokens[:, args.num_class_tokens:]
+                    fg_threshold = args.sigreg_fg_pixels / float(args.patch_size * args.patch_size)
+                    foreground_masks = []
+                    for im in images[:args.global_crops_number]:
+                        fg_mask = F.avg_pool2d(
+                            im,
+                            kernel_size=args.patch_size,
+                            stride=args.patch_size,
+                        ).mean(dim=1).flatten(1) >= fg_threshold
+                        empty = fg_mask.sum(dim=1) == 0
+                        if empty.any():
+                            fg_mask[empty] = True
+                        foreground_masks.append(fg_mask)
+                    foreground_mask = torch.cat(foreground_masks, dim=0)
+
+                    if (
+                        foreground_mask.ndim == 2
+                        and foreground_mask.shape[0] == z_patch.shape[0]
+                        and foreground_mask.shape[1] == z_patch.shape[1]
+                    ):
+                        z_patch = z_patch[foreground_mask]
+                    else:
+                        z_patch = z_patch.reshape(-1, z_patch.shape[-1])
+
+                    if z_patch.numel() > 0:
+                        z_patch = z_patch.reshape(-1, z_patch.shape[-1])
+                        if args.sigreg_max_tokens > 0 and z_patch.shape[0] > args.sigreg_max_tokens:
+                            token_ids = torch.randperm(z_patch.shape[0], device=z_patch.device)[:args.sigreg_max_tokens]
+                            z_patch = z_patch[token_ids]
+
+                        with torch.cuda.amp.autocast(enabled=False):
+                            z_patch = F.layer_norm(z_patch.float(), (z_patch.shape[-1],))
+                            loss_sigreg_patch = sigreg_loss_fn(z_patch)
+                        sigreg_terms.append(loss_sigreg_patch)
+                        all_loss["sigreg_patch_tokens"] = z_patch.new_tensor(float(z_patch.shape[0])).detach()
+                        all_loss["sigreg_patch_raw_fg"] = loss_sigreg_patch.detach()
+                        all_loss["sigreg_patch"] = loss_sigreg_patch.detach()
+
+                if len(sigreg_terms) > 0:
+                    loss_sigreg = sum(sigreg_terms) / len(sigreg_terms)
+                    loss = loss + args.sigreg_lambda * loss_sigreg
+                    all_loss["sigreg"] = loss_sigreg.detach()
 
 
         if not math.isfinite(loss.item()):
@@ -847,6 +937,18 @@ class iBOTLoss(nn.Module):
         return total_loss
 
     @torch.no_grad()
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # update_center() reshapes center from (1, D) to (1, 1, D) on the first step
+        # (teacher_cls arrives 3-D), so a checkpoint saved after any training never
+        # matches a fresh module and every --load_from resume died on a size mismatch.
+        # Adopt the saved shape; the two broadcast identically in forward().
+        for name in ("center", "center2"):
+            saved = state_dict.get(prefix + name)
+            current = getattr(self, name)
+            if saved is not None and saved.shape != current.shape:
+                setattr(self, name, torch.zeros(saved.shape, dtype=current.dtype, device=current.device))
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def update_center(self, teacher_cls, teacher_patch):
         """
         Update center used for teacher output.

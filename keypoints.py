@@ -16,6 +16,7 @@ class PatchSettings:
     d_patches: int = 256
     d_stride: int = 128
     d_min_distance: int = 15
+    r_min_fg: float = 0.0  # grid only: drop windows with <= this fraction of foreground pixels
     n_classes: int = 1000
     n_batchsize: int = 500000
 
@@ -81,9 +82,14 @@ class ForegroundKeypoints(MappingModule):
         document.keypoints = keypoints
         
 class WhitenessFilter(MappingModule):
-    def __init__(self, d_patches, r_white):
+    def __init__(self, d_patches, r_white, pixel_fraction=False):
         self.d_patches = d_patches
         self.n_white = (d_patches**2) * r_white
+        # Legacy (default): the original summed 0/255 pixel values against n_white, so a
+        # window passes with just n_white/255 ink pixels (~5 at r_white=0.025, d=224).
+        # pixel_fraction=True applies r_white as an actual fraction of the window's
+        # pixels -- the paper's "more than 2.5% foreground pixels".
+        self.pixel_fraction = pixel_fraction
         self.n_workers = 1
         #print(self.n_white)
         
@@ -106,9 +112,15 @@ class WhitenessFilter(MappingModule):
         document.load_img_pil()
         white = np.asarray(document.img)
         h = self.d_patches // 2
-        threshold = self.n_white / 255.0
-        new_kps = [kp for kp in document.keypoints
-                   if white[kp[0] - h:kp[0] + h, kp[1] - h:kp[1] + h].sum() > threshold]
+        threshold = self.n_white if self.pixel_fraction else self.n_white / 255.0
+        counts = [white[kp[0] - h:kp[0] + h, kp[1] - h:kp[1] + h].sum() for kp in document.keypoints]
+        new_kps = [kp for kp, n in zip(document.keypoints, counts) if n > threshold]
+        if self.pixel_fraction:
+            # A page with no qualifying window would get no feature file at all, which
+            # load_features_from_disk silently replaces by zeros. Keep its inkiest window.
+            if not new_kps and len(counts):
+                new_kps = [document.keypoints[int(np.argmax(counts))]]
+            new_kps = np.array(new_kps)
 
         document.keypoints = new_kps
         document.img = None
@@ -175,12 +187,15 @@ class PatchExtractionSIFTKeypoints(ModuleWrapper):
         super().__init__(modules)
         
 class PatchExtractionGrid(ModuleWrapper):
-    def __init__(self, d_patches, d_stride, dir_patches, mode):
+    def __init__(self, d_patches, d_stride, dir_patches, mode, r_min_fg=0.0):
         modules = [
             GridKeypoints(d_patches=d_patches, d_stride=d_stride),
-            #LoadImages(), 
-            #WhitenessFilter(d_patches=d_patches, r_white=0.025),
+            #LoadImages(),
         ]
+        # The paper (Sec. 3.2) keeps only windows with more than 2.5% foreground pixels,
+        # but the released code had this filter commented out. Off unless r_min_fg > 0.
+        if r_min_fg > 0:
+            modules.append(WhitenessFilter(d_patches=d_patches, r_white=r_min_fg, pixel_fraction=True))
         super().__init__(modules)
         
         

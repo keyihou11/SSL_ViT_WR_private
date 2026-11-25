@@ -37,6 +37,11 @@ def get_args_parser():
     parser.add_argument('--aggregate_all', type=bool_flag, default=False, help="Aggregate all features?")
 
     parser.add_argument('--aggregate_vlad_centroids', default=100, type=int, help="How many centroids to use for VLAD?")
+    parser.add_argument('--aggregate_max_descriptors', default=0, type=int,
+                        help="Cap on local descriptors pooled per page (0 = no cap, the "
+                             "previous behaviour). arXiv 2605.30235 uses 2000; this repo "
+                             "pools every foreground token, a median of ~5700 per page on "
+                             "BullingerDB at stride 224, so set 2000 to match the paper.")
     parser.add_argument('--aggregate_supervlad_topk', default=5, type=int, help="How many nearest centroids receive each descriptor in SuperVLAD.")
     parser.add_argument('--aggregate_supervlad_alpha', default=10.0, type=float, help="Soft assignment sharpness for SuperVLAD. Larger values approach hard VLAD.")
     parser.add_argument('--extract_threshold_foreground', default=1, type=int, help="How many foreground pixels to consider a patch as FG patch?")
@@ -60,6 +65,18 @@ def get_args_parser():
                         help="Keypoints kept per page for the sift modes (the paper uses 2000).")
     parser.add_argument('--d_min_distance', default=15, type=int,
                         help="Minimum pixel distance between kept keypoints for the sift modes.")
+    # Paper-protocol switches (Raven et al., ICDAR 2024, Sec. 3.2/4.3). All off by default
+    # so earlier scripts reproduce unchanged.
+    parser.add_argument('--window_min_fg', default=0.0, type=float,
+                        help="Grid mode: keep a window only if more than this fraction of its pixels "
+                             "is foreground (paper: 0.025). 0 keeps every window.")
+    parser.add_argument('--stride_factor_train', default=-1, type=float,
+                        help="Stride factor for the TRAIN set (codebook + PCA), independent of "
+                             "--stride_factor_eval (paper: 1.0, i.e. non-overlapping 224 windows). "
+                             "<=0 reuses the eval stride.")
+    parser.add_argument('--codebook_ratio', default=0.2, type=float,
+                        help="Fraction of each train page's descriptors used to fit the k-means "
+                             "codebook (paper does not subsample: 1.0).")
     
     # what folder structure
     parser.add_argument('--train_images', type=str, default="/data/traven/iam/binary", help="Path to training images.")
@@ -68,7 +85,9 @@ def get_args_parser():
     parser.add_argument('--checkpoint', type=str, default="/data/amatei/experiments/004.pth", help="checkpoint to use for eval")
 
     # eval params
-    parser.add_argument('--eval_pca_dims', nargs='+', type=int, default=[128, 256, 384, 512, 786, 1024], help="List of dimensionalities")
+    parser.add_argument('--eval_pca_dims', nargs='+', type=int, default=[384],
+        help="PCA-whitening dims for retrieval. Default 384 = what every run got before this "
+             "flag was actually passed to Retrieval (it used to be ignored).")
     parser.add_argument('--label_authorid_stopchar', type=str, default="-", help="Separator character in image filenames before which everything is the writer ID (e.g. '-' for ICDAR17's '1000-IMG_MAX_....png', '_' for BullingerDB's '8055_3521_0002.png').")
     parser.add_argument('--model_checkpoint_loadmode', type=str, default="dinov2", help="Path to training images.")
     parser.add_argument('--force_single_shot', type=bool_flag, default=False, help="only use 1 patch per document?")

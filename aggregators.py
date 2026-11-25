@@ -8,6 +8,23 @@ import torch
 import joblib
 
 
+def cap_descriptors(desc, max_n, rng=None):
+    """Subsample a page's local descriptors down to max_n, uniformly without replacement.
+
+    arXiv 2605.30235 states "We use 2000 patches per sample for aggregation" -- the 2000
+    are the local embeddings VLAD pools, not image crops. This repo pools every foreground
+    token instead, which on BullingerDB at stride 224 is a median of ~5700 per page, 2.85x
+    the paper's budget. VLAD generally improves with more descriptors, so some of the
+    margin over their reported numbers may simply be that, and capping is the only way to
+    tell. max_n <= 0 keeps everything, which is the previous behaviour.
+    """
+    if max_n is None or max_n <= 0 or desc.shape[0] <= max_n:
+        return desc
+    g = rng if rng is not None else np.random
+    idx = g.choice(desc.shape[0], max_n, replace=False)
+    return desc[idx]
+
+
 class VLAD(TrainingModule):
     """
     Vector of Locally Aggregated Descriptors (VLAD) encoding for image or document descriptors.
@@ -107,6 +124,7 @@ class VLAD(TrainingModule):
         if self.from_dir is not None:
             try:
                 desc = doc.load_features_from_disk(self.from_dir)
+                desc = cap_descriptors(desc, getattr(self, 'max_descriptors', 0))
                 assert desc.shape[-1] == 384
             except Exception as e:
                 desc = torch.zeros((1, 384))
@@ -185,6 +203,7 @@ class SuperVLAD(VLAD):
         if self.from_dir is not None:
             try:
                 desc = doc.load_features_from_disk(self.from_dir)
+                desc = cap_descriptors(desc, getattr(self, 'max_descriptors', 0))
                 desc = self._as_numpy_descriptors(desc, dim)
             except Exception:
                 desc = np.zeros((1, dim), dtype=np.float32)
@@ -294,6 +313,7 @@ class SumPooling(MappingModule):
     def process(self, document):
         if self.from_dir is not None:
             desc = document.load_features_from_disk(self.from_dir)
+            desc = cap_descriptors(desc, getattr(self, 'max_descriptors', 0))
         else:
             desc = document.descriptors
         if desc.shape[-1] != 384:

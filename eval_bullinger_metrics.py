@@ -39,13 +39,20 @@ def year_of(filename, years, sep='_'):
     return years.get(parts[1]) if len(parts) > 1 else None
 
 
-def score(encs, writers, years, chunk=1024, device='cpu', verbose=False):
+def score(encs, writers, years, chunk=1024, device='cpu', verbose=False, gain='exp'):
     """Page-level leave-one-out retrieval scoring.
 
     encs    [N, D] document embeddings (normalized internally)
     writers [N]    writer id per document
     years   [N]    year per document, or -1 where unknown (those pages fall back to
                    binary relevance, so nDCG degrades gracefully rather than erroring)
+    gain    'exp'  nDCG numerator 2**rel - 1, which is what arXiv 2605.30235 defines:
+                   DCG_q = sum_k (2**rel_q(k) - 1) / log2(k+1).
+            'lin'  numerator rel, the other common convention. Relevance here is
+                   1 - |y_k - y_q| / T_max in [0, 1], where 2**rel - 1 is concave, so
+                   the exponential form discounts partially-relevant hits harder and
+                   the two are NOT interchangeable -- roughly 2 points apart on this
+                   data. Default is 'exp' to match the paper.
     """
     dev = torch.device(device)
     X = torch.nn.functional.normalize(
@@ -90,6 +97,12 @@ def score(encs, writers, years, chunk=1024, device='cpu', verbose=False):
             ok = (yk >= 0) & (yq >= 0)
             grade = torch.where(ok, 1.0 - (yk - yq).abs() / t_max, torch.ones_like(yk))
             grade = grade.clamp(min=0.0) * r
+            if gain == 'exp':
+                # 2**rel - 1, applied before both DCG and IDCG. Monotonic in rel, so
+                # sorting grade and then transforming is the same as transforming and
+                # then sorting -- the ideal ranking is unchanged.
+                grade = torch.pow(2.0, grade) - 1.0
+                grade = grade * r          # keep non-matching writers at exactly 0
             dcg = (grade * discount).sum()
             idcg = (torch.sort(grade, descending=True).values * discount).sum()
             ndcgs.append((dcg / idcg).item() if idcg > 0 else 0.0)
@@ -112,6 +125,13 @@ def main():
                     help='Query rows scored at a time; the full 16502x16502 ranking would '
                          'be ~2.2 GB as int64 on top of the similarity matrix.')
     ap.add_argument('--device', default='cpu', choices=['cpu', 'cuda'])
+    ap.add_argument('--gain', default='exp', choices=['exp', 'lin'],
+                    help="nDCG gain. 'exp' is 2**rel - 1, the form arXiv 2605.30235 "
+                         "defines and the default here; 'lin' is plain rel. Everything "
+                         "else about the metric already matches the paper: the relevance "
+                         "grading, T_max read from the data (51 on BullingerDB, as the "
+                         "paper states), IDCG by sorting, the sum to N-1, and the mean "
+                         "over queries.")
     ap.add_argument('--pca', type=int, default=None, metavar='D',
                     help='Also score after fitting PCA(n_components=D, whiten=True) on the '
                          'TRAIN docset and applying it to test, which is what '
@@ -128,13 +148,14 @@ def main():
     years_map = load_years(args.letters_csv)
     years = np.array([year_of(d.filename, years_map, args.sep) or -1 for d in docs])
 
-    res = score(encs, writers, years, chunk=args.chunk, device=args.device, verbose=True)
+    res = score(encs, writers, years, chunk=args.chunk, device=args.device,
+                verbose=True, gain=args.gain)
     print()
     print('--- PrePCA ---')
     print(f"scored {res['n_scored']} queries "
           f"(queries with no same-writer page are skipped)")
     print(f"  mAP     {100 * res['mAP']:6.2f}")
-    print(f"  nDCG    {100 * res['nDCG']:6.2f}   (temporal, graded by |year difference|)")
+    print(f"  nDCG    {100 * res['nDCG']:6.2f}   (temporal, gain={args.gain})")
     for k in (1, 5, 10):
         print(f"  Top-{k:<2}  {100 * res[f'top{k}']:6.2f}")
 
@@ -161,7 +182,7 @@ def main():
                   f'refitting with {keep} to avoid whitening a null direction')
             pca = PCA(n_components=keep, whiten=True).fit(train_encs)
         res_p = score(pca.transform(encs), writers, years,
-                      chunk=args.chunk, device=args.device)
+                      chunk=args.chunk, device=args.device, gain=args.gain)
         print(f"  mAP     {100 * res_p['mAP']:6.2f}   ({100 * (res_p['mAP'] - res['mAP']):+.2f} vs PrePCA)")
         print(f"  nDCG    {100 * res_p['nDCG']:6.2f}   ({100 * (res_p['nDCG'] - res['nDCG']):+.2f})")
         for k in (1, 5, 10):

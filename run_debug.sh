@@ -14,7 +14,7 @@ python3 -u main_cmd.py \
     --aggregate_vlad=true \
     --aggregate_vlad_centroids=100 \
     --retrieval=true \
-    --stride_factor_eval=0.5 \
+    --stride_factor_eval=1.0 \
     --dataset_window_size=224 \
     --checkpoint=/data/amatei/experiments/004.pth \
     --train_images=/data/traven/icdar17/train_binary \
@@ -22,5 +22,5 @@ python3 -u main_cmd.py \
     --dump_run=/data/traven/runs/icdar17/005 \
     --eval_pca_dims=384 \
     --model_checkpoint_loadmode=dino \
-    --force_single_shot=false \
+    --force_single_shot=true \
     --label_authorid_stopchar=- \

@@ -113,10 +113,11 @@ class DC_Pipeline(Pipeline):
             extractor = PatchExtractionGrid(
                 dir_patches=store_dir,
                 d_patches=args.d_patches,
-                d_stride=args.d_stride, 
-                mode=args.save_mode
+                d_stride=args.d_stride,
+                mode=args.save_mode,
+                r_min_fg=args.r_min_fg,
                 )
-            
+
         elif args.keypoint_mode == KEYPOINT_MODE_SINGLESHOT:
             
             extractor = PatchExtractionSingleShot(
@@ -150,7 +151,8 @@ class DC_Pipeline(Pipeline):
         if isinstance(encoding, TrainingModule):
             # We load a subset of the descriptors of each training document. In the end, we remove them again
             # to keep file size small
-            train_docset = FeatureLoaderFromDir(os.path.join(dump_train, folder), ratio=0.2)(train_docset)
+            train_docset = FeatureLoaderFromDir(os.path.join(dump_train, folder),
+                                                ratio=getattr(self.model_args, 'codebook_ratio', 0.2))(train_docset)
             encoding.train(train_docset)
             train_docset = clean_descriptors(train_docset) 
         
@@ -249,6 +251,8 @@ class DC_Pipeline(Pipeline):
                                 (bVLAD(5, 0.4, 250), self.model_args.aggregate_bvlad)] # FIXME: hardcoded
                             if cond]:
                 
+                encoding.max_descriptors = getattr(self.model_args, 'aggregate_max_descriptors', 0)
+
                 for m in    [mode for mode, cond in [
                                 ('cls', self.model_args.aggregate_cls), 
                                 ('fg', self.model_args.aggregate_fg), 
@@ -274,7 +278,9 @@ class DC_Pipeline(Pipeline):
                 train_docset = self.load_docsets(f"train/{test_docset_path}")
                 
                 # evaluate
-                Retrieval(rerank=True).evaluate(train_docset, test_docset)
+                # dims used to be left at Retrieval's default [384], so --eval_pca_dims
+                # was silently ignored and every PCA^t row was 384-d.
+                Retrieval(rerank=True, dims=self.model_args.eval_pca_dims).evaluate(train_docset, test_docset)
                
         
         # # Step 5: Visualize # probably doesn't work atm
@@ -295,20 +301,27 @@ def run_experiment(args):
                      else getattr(args, 'keypoint_mode', KEYPOINT_MODE_GRID))
     n_per_page = getattr(args, 'n_per_page', 2000)
     d_min_distance = getattr(args, 'd_min_distance', 15)
+    # The paper builds the codebook (and fits PCA) on non-overlapping stride-224 train
+    # windows while evaluating at stride 56; the train set otherwise reuses the eval stride.
+    stride_factor_train = getattr(args, 'stride_factor_train', -1)
+    stride_train = int(args.model_image_size * stride_factor_train) if stride_factor_train > 0 else stride
+    r_min_fg = getattr(args, 'window_min_fg', 0.0)
     patches_train = PatchSettings(
         keypoint_mode=keypoint_mode,
-        save_mode=PATCH_SAVEMODE_NONE, 
-        d_patches=args.dataset_window_size, 
-        d_stride=stride,
+        save_mode=PATCH_SAVEMODE_NONE,
+        d_patches=args.dataset_window_size,
+        d_stride=stride_train,
         n_per_page=n_per_page,
-        d_min_distance=d_min_distance)
+        d_min_distance=d_min_distance,
+        r_min_fg=r_min_fg)
     patches_eval = PatchSettings(
         keypoint_mode=keypoint_mode,
         save_mode=PATCH_SAVEMODE_NONE,
-        d_patches=args.model_image_size, 
+        d_patches=args.model_image_size,
         d_stride=stride,
         n_per_page=n_per_page,
-        d_min_distance=d_min_distance)
+        d_min_distance=d_min_distance,
+        r_min_fg=r_min_fg)
     
     pargs = PipelineArgs(
         args.train_images,
